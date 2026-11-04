@@ -87,10 +87,18 @@ Route::prefix('tools')->name('tools.')->group(function () {
         Route::get('radicar-solicitud/cotizacion/{cotizacion}/adjunto', [App\Http\Controllers\RadicarCasoController::class, 'verAdjuntoCotizacion'])->name('radicar-solicitud.cotizacion-adjunto');
         Route::get('radicar-solicitud/informe', [App\Http\Controllers\RadicarCasoController::class, 'informe'])->name('radicar-solicitud.informe');
         Route::get('radicar-solicitud/grilla-exportar', [App\Http\Controllers\RadicarCasoController::class, 'grillaExportar'])->name('radicar-solicitud.grilla-exportar');
-        Route::get('radicar-solicitud/consulta',[App\Http\Controllers\RadicarCasoController::class, 'consulta'])->name('radicar-solicitud.consulta');
+        Route::get('radicar-solicitud/consulta', [App\Http\Controllers\RadicarCasoController::class, 'consulta'])->name('radicar-solicitud.consulta');
         Route::get('radicar-solicitud/consulta-general', [App\Http\Controllers\RadicarCasoController::class, 'consultaGeneral'])->name('radicar-solicitud.consulta-general');
         Route::get('radicar-solicitud/programados', [App\Http\Controllers\RadicarCasoController::class, 'programados'])->name('radicar-solicitud.programados');
         Route::get('radicar-solicitud/sin-paquete', [App\Http\Controllers\RadicarCasoController::class, 'sinPaquete'])->name('radicar-solicitud.sin-paquete');
+        Route::get('radicar-solicitud/desactivadas', [App\Http\Controllers\RadicarCasoController::class, 'desactivadas'])->name('radicar-solicitud.desactivadas');
+        // Botón Activar de cada fila del modal de desactivadas. Va bajo
+        // /desactivadas/{codrad} —y no bajo /{caso}— porque el parámetro no se
+        // puede resolver por la ruta: el alcance global del modelo esconde las
+        // radicaciones desactivadas, que son justo las que aquí se buscan.
+        Route::post('radicar-solicitud/desactivadas/{codrad}/activar', [App\Http\Controllers\RadicarCasoController::class, 'activarCaso'])
+            ->whereNumber('codrad')
+            ->name('radicar-solicitud.activar-caso');
         // Botones de cada fila de la grilla "Ver programados". Van bajo
         // /programacion/{id} —y no bajo /{caso}— porque editan la programación
         // de cirugía, no la radicación: así el middleware los distingue y los

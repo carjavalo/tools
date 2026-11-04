@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Support\Sede;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class RadicarCaso extends Model
 {
@@ -87,7 +88,55 @@ class RadicarCaso extends Model
             'fecAutorizacion' => 'date:Y-m-d',
             'fechavenautorizacion' => 'date:Y-m-d',
             'venc_anestesia' => 'date:Y-m-d',
+            'desactivado_en' => 'datetime',
         ];
+    }
+
+    /**
+     * Quién desactivó la radicación (null si está activa).
+     */
+    public function desactivadoPor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'desactivado_por');
+    }
+
+    /**
+     * ¿Está desactivada? Solo se puede preguntar sobre una radicación traída
+     * con withoutGlobalScope('activo'): las demás nunca lo están.
+     */
+    public function estaDesactivado(): bool
+    {
+        return $this->desactivado_en !== null;
+    }
+
+    /**
+     * Marca la radicación como desactivada con el motivo que escribió el
+     * usuario. No borra nada: la fila y todo lo que cuelga de ella (CUPS,
+     * seguimientos, bitácora, cotizaciones, el PDF del paquete) quedan como
+     * están, pero el alcance global 'activo' las saca del sistema.
+     */
+    public function desactivar(string $motivo, ?int $userId): void
+    {
+        $this->desactivado_en = now();
+        $this->desactivado_por = $userId;
+        $this->desactivado_motivo = $motivo;
+        $this->save();
+    }
+
+    /**
+     * Devuelve la radicación al sistema: limpia las tres columnas de la baja y
+     * con ellas el alcance global 'activo' deja de excluirla. Como nada se
+     * había borrado, queda exactamente igual que antes de desactivarla.
+     *
+     * El rastro de la baja no se pierde al limpiarlas: queda el evento de la
+     * bitácora del caso, que es donde se audita.
+     */
+    public function reactivar(): void
+    {
+        $this->desactivado_en = null;
+        $this->desactivado_por = null;
+        $this->desactivado_motivo = null;
+        $this->save();
     }
 
     /**
@@ -102,6 +151,15 @@ class RadicarCaso extends Model
      *
      * La sede no es asignable desde la petición: la radicación nace en la sede
      * activa de quien la crea.
+     *
+     * El alcance 'activo' deja fuera las radicaciones desactivadas desde el
+     * botón "Borrar caso" del Historial. Va como alcance global por lo mismo
+     * que el de sede: así el sistema deja de contar con ellas en todas partes
+     * (grilla del Historial, INFORMES, CONSULTAS, Ver programados, búsqueda
+     * por cédula o consecutivo, informes exportados) sin que ninguna consulta
+     * tenga que acordarse de excluirlas. Lo único que las ve es el modal
+     * "Radicaciones desactivadas", que lo quita con
+     * withoutGlobalScope('activo').
      */
     protected static function booted(): void
     {
@@ -109,6 +167,10 @@ class RadicarCaso extends Model
             if ($sede = Sede::activa()) {
                 $query->where($query->qualifyColumn('sede'), $sede);
             }
+        });
+
+        static::addGlobalScope('activo', function (Builder $query) {
+            $query->whereNull($query->qualifyColumn('desactivado_en'));
         });
 
         static::creating(function (RadicarCaso $caso) {

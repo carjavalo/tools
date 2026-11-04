@@ -122,6 +122,34 @@ class CheckPermisoVista
                 return $next($request);
             }
 
+            // Botón "Ver desactivadas" (Historial) y el botón Activar de cada
+            // fila de su modal. Se rigen solo por su sub-vista, que hay que
+            // asignar expresamente: "ver" para consultar la grilla (GET) y
+            // "editar" para devolver una radicación al sistema (POST). Como en
+            // el resto de la matriz, "ver" es la llave de la otra acción.
+            if ($sub === 'desactivadas') {
+                $accion = $request->isMethod('GET') ? 'ver' : 'editar';
+
+                if (! $this->asignadaCon($role->id, 'radicar-solicitud-desactivadas', $accion)) {
+                    return $this->denegar($request, $accion);
+                }
+
+                return $next($request);
+            }
+
+            // Botón "Borrar caso" (Historial): DELETE /radicar-solicitud/{caso}.
+            // Ya no borra la radicación, la desactiva, y se rige solo por su
+            // propia sub-vista, que hay que asignar expresamente al rol. Las
+            // otras rutas DELETE del módulo (una programación) se resolvieron
+            // antes, así que aquí solo llega el botón del Historial.
+            if ($sub !== null && ctype_digit($sub) && $sub4 === null && $request->isMethod('DELETE')) {
+                if (! $this->asignada($role->id, 'radicar-solicitud-borrar-caso')) {
+                    return $this->denegar($request, 'borrar');
+                }
+
+                return $next($request);
+            }
+
             $tab = match (true) {
                 $sub === 'buscar-caso' => 'radicar-solicitud-historial',
                 $sub === 'grilla-exportar' => 'radicar-solicitud-historial',
@@ -329,6 +357,20 @@ class CheckPermisoVista
             ->where('vista', $vista)
             ->where('ver', true)
             ->exists();
+    }
+
+    /**
+     * ¿La sub-vista está asignada al rol con esa acción? Igual que asignada(),
+     * pero para las sub-vistas cuyas acciones son botones distintos: "ver"
+     * sigue siendo la llave, así que se exige siempre junto con la acción.
+     */
+    private function asignadaCon(int $roleId, string $vista, string $accion): bool
+    {
+        $permiso = Permiso::where('role_id', $roleId)
+            ->where('vista', $vista)
+            ->first();
+
+        return $permiso !== null && $permiso->ver && (bool) $permiso->{$accion};
     }
 
     /**

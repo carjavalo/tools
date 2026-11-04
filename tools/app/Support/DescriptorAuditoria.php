@@ -232,6 +232,11 @@ class DescriptorAuditoria
     {
         $codrad = $model->codrad ?? $model->codRadicado ?? null;
 
-        return $codrad ? RadicarCaso::find($codrad) : null;
+        // Sin el alcance 'activo': la bitácora de auditoría debe poder nombrar
+        // también la radicación que alguien desactivó, que es justo el caso en
+        // el que un auditor la busca.
+        return $codrad
+            ? RadicarCaso::withoutGlobalScope('activo')->find($codrad)
+            : null;
     }
 }

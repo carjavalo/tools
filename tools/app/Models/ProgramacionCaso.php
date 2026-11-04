@@ -62,6 +62,17 @@ class ProgramacionCaso extends Model
                 );
             }
         });
+
+        // Una programación de una radicación desactivada no cuenta: desaparece
+        // de "Ver programados" y de los botones que la editan o la borran por
+        // id. Va aparte del filtro de sede —y no colgada de él— para que
+        // valga también sin sede activa (consola, colas).
+        static::addGlobalScope('casoActivo', function (Builder $query) {
+            $query->whereIn(
+                $query->qualifyColumn('codrad'),
+                RadicarCaso::withoutGlobalScope('sede')->select('codrad'),
+            );
+        });
     }
 
     /**

@@ -980,6 +980,20 @@ export default function GestorPermisos({
                                 apagada: mientras no la marques aquí, solo el
                                 Super Admin ve esos botones.
                             </p>
+                            {/* Misma razón que la nota anterior: sus dos
+                                acciones son dos botones distintos, no el
+                                "ver / editar" de una pantalla. */}
+                            <p className="text-xs text-muted-foreground">
+                                En <em>Botón Ver desactivadas (Historial)</em>{' '}
+                                <strong>Ver</strong> abre el modal con las
+                                radicaciones dadas de baja y{' '}
+                                <strong>Editar</strong> habilita el botón
+                                «Activar» de cada fila, que devuelve la
+                                radicación al sistema. También viene apagada,
+                                igual que <em>Botón Borrar caso (Historial)</em>
+                                , que es el que desactiva una radicación
+                                pidiendo el motivo.
+                            </p>
                         </div>
                         <Button
                             onClick={guardar}

@@ -42,6 +42,19 @@ class Permiso extends Model
         // de las radicaciones ambulatorias que no tienen el PDF del paquete.
         // Viene apagado: solo el Super Admin lo tiene hasta asignarlo al rol.
         ['key' => 'radicar-solicitud-sin-paquete', 'titulo' => 'Botón Rad sin Paquetes (Historial)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        // Botón "Ver desactivadas" del Historial: modal con las radicaciones
+        // que se dieron de baja, con la fecha, hora, autor y motivo de cada
+        // una. Sus dos acciones no son una pantalla sino dos botones:
+        // "ver" abre el modal y lista las bajas, y "editar" habilita el botón
+        // Activar de cada fila, que devuelve la radicación al sistema. Como
+        // "ver" es la llave del resto de la matriz, sin ella tampoco se
+        // activa. Viene apagado: solo el Super Admin lo tiene hasta asignarlo.
+        ['key' => 'radicar-solicitud-desactivadas', 'titulo' => 'Botón Ver desactivadas (Historial)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver', 'editar']],
+        // Botón "Borrar caso" del Historial: no elimina la radicación, la
+        // desactiva pidiendo el motivo. Antes era exclusivo del Super Admin y
+        // no se podía repartir; ahora se asigna aquí, expresamente, igual que
+        // los demás botones del Historial.
+        ['key' => 'radicar-solicitud-borrar-caso', 'titulo' => 'Botón Borrar caso (Historial)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
         ['key' => 'radicar-solicitud-cotizaciones', 'titulo' => 'Formulario Cotizaciones de Conceptos No Convenidos (Historial)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
         // Versión reducida del formulario Aplicar Modificaciones: solo Estado
         // Actual, Fecha Recibido Serv y Observaciones CCX. Es para los perfiles
@@ -138,6 +151,8 @@ class Permiso extends Model
         'radicar-solicitud-seguimiento-espe-programa',
         'radicar-solicitud-subir-paquete',
         'radicar-solicitud-sin-paquete',
+        'radicar-solicitud-desactivadas',
+        'radicar-solicitud-borrar-caso',
         'gestion-usuarios-importar-censo',
         'gestion-usuarios-conteo-roles',
     ];

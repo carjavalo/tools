@@ -26,6 +26,8 @@ import { type BreadcrumbItem, type SharedData } from '@/types';
 import { Head, router, useForm, usePage } from '@inertiajs/react';
 import {
     AlertTriangle,
+    Archive,
+    ArchiveRestore,
     ArrowDown,
     ArrowUp,
     ArrowUpDown,
@@ -181,6 +183,39 @@ interface SinPaqueteRow {
     // El servidor solo manda casos sin paquete (null); se llena al subirlo
     // desde la grilla, para verlo sin recargar.
     paqueteUrl: string | null;
+}
+
+/**
+ * Fila del modal "Radicaciones desactivadas": una radicación que se desactivó
+ * con el botón "Borrar caso", con la fecha y hora de la baja, quién la hizo y
+ * el motivo que escribió.
+ */
+interface DesactivadaRow {
+    codrad: number;
+    // El consecutivo como se muestra: '15' o '2H' en los hospitalarios.
+    radicado: string;
+    ambito: string;
+    paciente: string;
+    tipoDocumento: string;
+    documento: string;
+    eps: string;
+    telefonos: string;
+    especialidad: string;
+    servicio: string;
+    estado: string;
+    // 'AAAA-MM-DD HH:mm'.
+    fechaRadicacion: string | null;
+    desactivadoEn: string | null;
+    desactivadoPor: string;
+    motivo: string;
+}
+
+/** Aviso de la búsqueda del Historial cuando el caso está desactivado. */
+interface AvisoDesactivado {
+    codrad: number;
+    desactivadoEn: string | null;
+    desactivadoPor: string;
+    motivo: string;
 }
 
 interface SubEspecialidadFiltroOpt {
@@ -1037,6 +1072,33 @@ const valorOrdenSinPaquete = (
               ? 1
               : null
           : textoOrden(r[col]);
+
+/** Columnas de la grilla "Radicaciones desactivadas", con su título. */
+const COLS_DESACTIVADAS = [
+    ['radicado', 'N° Caso'],
+    ['ambito', 'Ámbito'],
+    ['paciente', 'Paciente'],
+    ['tipoDocumento', 'Tipo Doc.'],
+    ['documento', 'Identificación'],
+    ['eps', 'EPS'],
+    ['telefonos', 'Teléfono'],
+    ['especialidad', 'Especialidad'],
+    ['servicio', 'Servicio Asignado'],
+    ['estado', 'Estado'],
+    ['fechaRadicacion', 'Fecha Radicación'],
+    ['desactivadoEn', 'Fecha y Hora Desactivación'],
+    ['desactivadoPor', 'Desactivado por'],
+    ['motivo', 'Motivo'],
+] as const;
+
+type ColDesactivada = (typeof COLS_DESACTIVADAS)[number][0];
+
+const valorOrdenDesactivada = (
+    r: DesactivadaRow,
+    col: ColDesactivada,
+): ValorOrden =>
+    // El consecutivo ordena por número y no como texto ('2H' va antes de '10H').
+    col === 'radicado' ? r.codrad : textoOrden(r[col]);
 
 /**
  * Columnas de la grilla de INFORMES / CONSULTAS, en el orden en que se
@@ -2039,6 +2101,30 @@ export default function RadicarSolicitud({
     >(null);
     const [borrarOpen, setBorrarOpen] = useState(false);
     const [borrarError, setBorrarError] = useState<string | null>(null);
+    // Motivo por el cual se desactiva la radicación: lo escribe el usuario en
+    // el diálogo y queda guardado con la fecha y hora de la baja.
+    const [borrarMotivo, setBorrarMotivo] = useState('');
+    // Modal "Radicaciones desactivadas": las radicaciones dadas de baja, con
+    // su fecha, hora, autor y motivo. Exportable a Excel.
+    const [desactOpen, setDesactOpen] = useState(false);
+    const [desactRows, setDesactRows] = useState<DesactivadaRow[]>([]);
+    const [desactLoading, setDesactLoading] = useState(false);
+    const [desactError, setDesactError] = useState<string | null>(null);
+    const [desactFiltro, setDesactFiltro] = useState('');
+    const [desactDesde, setDesactDesde] = useState('');
+    const [desactHasta, setDesactHasta] = useState('');
+    const [desactOrden, setDesactOrden] = useState<Orden<ColDesactivada>>(null);
+    const [desactOk, setDesactOk] = useState<string | null>(null);
+    // Fila cuyo botón Activar se pulsó: abre la confirmación. El motivo es
+    // opcional (lo que hay que justificar es la baja, no deshacerla).
+    const [activarFila, setActivarFila] = useState<DesactivadaRow | null>(null);
+    const [activarMotivo, setActivarMotivo] = useState('');
+    const [activarError, setActivarError] = useState<string | null>(null);
+    const [activando, setActivando] = useState(false);
+    // Caso que se buscó en el Historial y resultó estar desactivado: se avisa
+    // con su motivo en vez de responder que no existe.
+    const [histDesactivado, setHistDesactivado] =
+        useState<AvisoDesactivado | null>(null);
     // El servidor dejó de reconocer la sesión (401 o 419). Se avisa en un
     // diálogo y una sola vez: cada consulta que falle por lo mismo levanta el
     // mismo aviso en lugar de inventar un mensaje sobre los datos.
@@ -2937,6 +3023,7 @@ export default function RadicarSolicitud({
         setHistLoading(true);
         setHistError(null);
         setHistOk(null);
+        setHistDesactivado(null);
         setSegOk(false);
         fetch(
             `/tools/radicar-solicitud/buscar-caso?q=${encodeURIComponent(q)}`,
@@ -2964,9 +3051,15 @@ export default function RadicarSolicitud({
                     setSubQuery('');
                 } else {
                     setCaso(null);
-                    setHistError(
-                        'No se encontró ningún caso con ese consecutivo o cédula.',
-                    );
+                    // Puede no estar porque alguien la desactivó: decirlo
+                    // evita que el usuario reintente creyendo que digitó mal.
+                    if (d.desactivado) {
+                        setHistDesactivado(d.desactivado as AvisoDesactivado);
+                    } else {
+                        setHistError(
+                            'No se encontró ningún caso con ese consecutivo o cédula.',
+                        );
+                    }
                 }
             })
             .catch(() => setHistError('Ocurrió un error al consultar.'))
@@ -4260,20 +4353,36 @@ export default function RadicarSolicitud({
         );
     };
 
+    /**
+     * Botón "Borrar caso" del Historial. No elimina la radicación: la
+     * desactiva con el motivo que escribió el usuario. La fila y todo lo que
+     * cuelga de ella (CUPS, seguimientos, bitácora, cotizaciones, el PDF del
+     * paquete) quedan intactos, pero el sistema deja de contar con ella y solo
+     * se ve desde el modal "Radicaciones desactivadas".
+     */
     const borrarCaso = () => {
         if (!caso) return;
+        const motivo = borrarMotivo.trim();
+        if (motivo === '') {
+            setBorrarError(
+                'Escribe el motivo por el cual se desactiva la radicación.',
+            );
+            return;
+        }
         setBorrando(true);
         setBorrarError(null);
         fetch(`/tools/radicar-solicitud/${caso.codrad}`, {
             method: 'DELETE',
             headers: {
                 Accept: 'application/json',
+                'Content-Type': 'application/json',
                 'X-XSRF-TOKEN': getXsrfToken(),
             },
+            body: JSON.stringify({ motivo }),
         })
             .then(async (r) => {
-                // Un borrado que falla en silencio deja el diálogo abierto sin
-                // decir nada: el usuario no sabe si el caso se fue o no.
+                // Una desactivación que falla en silencio deja el diálogo
+                // abierto sin decir nada: el usuario no sabe si quedó o no.
                 if (!r.ok) {
                     setBorrarError(await mensajeDeError(r));
                     return null;
@@ -4286,11 +4395,175 @@ export default function RadicarSolicitud({
                     const num = caso.codrad;
                     setCaso(null);
                     setHistQuery('');
+                    setHistDesactivado(null);
                     setBorrarOpen(false);
-                    setHistOk(`El caso #${num} fue eliminado correctamente.`);
+                    setBorrarMotivo('');
+                    setHistOk(
+                        `El caso #${num} quedó desactivado. Se puede consultar en "Ver desactivadas".`,
+                    );
+                    // La grilla del Historial ya no debe contar con él.
+                    router.reload({ only: ['casosLista'] });
+                    // El modal, si se abre después, trae la baja nueva.
+                    setDesactRows([]);
                 }
             })
             .finally(() => setBorrando(false));
+    };
+
+    /**
+     * Modal "Ver desactivadas": trae todas las radicaciones dadas de baja de
+     * la sede, de la más reciente a la más antigua.
+     */
+    const abrirDesactivadas = () => {
+        setDesactOpen(true);
+        setDesactRows([]);
+        setDesactError(null);
+        setDesactOk(null);
+        setDesactFiltro('');
+        setDesactDesde('');
+        setDesactHasta('');
+        setDesactOrden(null);
+        setDesactLoading(true);
+        fetch('/tools/radicar-solicitud/desactivadas', {
+            headers: { Accept: 'application/json' },
+        })
+            .then(async (r) => {
+                if (!r.ok) {
+                    setDesactError(await mensajeDeError(r));
+                    return null;
+                }
+                return r.json();
+            })
+            .then((d) => {
+                if (d === null) return;
+                if (Array.isArray(d.rows)) {
+                    setDesactRows(d.rows as DesactivadaRow[]);
+                } else {
+                    setDesactError(
+                        'No fue posible cargar las radicaciones desactivadas.',
+                    );
+                }
+            })
+            .catch(() =>
+                setDesactError(
+                    'Ocurrió un error al cargar las radicaciones desactivadas.',
+                ),
+            )
+            .finally(() => setDesactLoading(false));
+    };
+
+    /**
+     * Botón "Activar" de una fila del modal: devuelve la radicación al
+     * sistema. Como nada se había borrado, queda igual que antes de la baja y
+     * vuelve a verse en el Historial, los informes y las consultas.
+     */
+    const activarCaso = () => {
+        if (!activarFila) return;
+        const fila = activarFila;
+        const motivo = activarMotivo.trim();
+        setActivando(true);
+        setActivarError(null);
+        fetch(`/tools/radicar-solicitud/desactivadas/${fila.codrad}/activar`, {
+            method: 'POST',
+            headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+                'X-XSRF-TOKEN': getXsrfToken(),
+            },
+            body: JSON.stringify(motivo === '' ? {} : { motivo }),
+        })
+            .then(async (r) => {
+                if (!r.ok) {
+                    setActivarError(await mensajeDeError(r));
+                    return null;
+                }
+                return r.json();
+            })
+            .then((d) => {
+                if (d && d.ok) {
+                    // Ya no está desactivada: sale de la grilla del modal.
+                    setDesactRows((rows) =>
+                        rows.filter((r) => r.codrad !== fila.codrad),
+                    );
+                    setActivarFila(null);
+                    setActivarMotivo('');
+                    setDesactOk(
+                        `El caso #${fila.radicado} quedó activo otra vez y el sistema vuelve a contar con él.`,
+                    );
+                    // La grilla del Historial lo recupera.
+                    router.reload({ only: ['casosLista'] });
+                    // Si era el que se estaba consultando, el aviso ya no vale.
+                    setHistDesactivado((aviso) =>
+                        aviso?.codrad === fila.codrad ? null : aviso,
+                    );
+                }
+            })
+            .catch(() =>
+                setActivarError('Ocurrió un error al activar la radicación.'),
+            )
+            .finally(() => setActivando(false));
+    };
+
+    // Filtro de texto y período por la fecha de la desactivación.
+    const desactFiltradas = useMemo(() => {
+        const q = desactFiltro.trim().toLowerCase();
+        if (q === '' && desactDesde === '' && desactHasta === '') {
+            return desactRows;
+        }
+        return desactRows.filter((r) => {
+            const dia = r.desactivadoEn?.slice(0, 10);
+            if (desactDesde !== '' && (!dia || dia < desactDesde)) return false;
+            if (desactHasta !== '' && (!dia || dia > desactHasta)) return false;
+            return (
+                q === '' ||
+                [
+                    r.radicado,
+                    r.ambito,
+                    r.paciente,
+                    r.documento,
+                    r.eps,
+                    r.telefonos,
+                    r.especialidad,
+                    r.servicio,
+                    r.estado,
+                    r.desactivadoPor,
+                    r.motivo,
+                ].some((v) => v.toLowerCase().includes(q))
+            );
+        });
+    }, [desactRows, desactFiltro, desactDesde, desactHasta]);
+
+    const desactOrdenadas = useMemo(
+        () => ordenarFilas(desactFiltradas, desactOrden, valorOrdenDesactivada),
+        [desactFiltradas, desactOrden],
+    );
+
+    const hayFiltroDesactivadas =
+        desactFiltro.trim() !== '' || desactDesde !== '' || desactHasta !== '';
+
+    // Descarga en Excel lo que muestra la grilla (ya filtrado y ordenado).
+    const exportarDesactivadasExcel = async () => {
+        if (desactOrdenadas.length === 0) return;
+
+        const XLSX = await import('xlsx');
+
+        const filas = desactOrdenadas.map((r) =>
+            Object.fromEntries(
+                COLS_DESACTIVADAS.map(([col, titulo]) => [
+                    titulo,
+                    r[col] ?? '',
+                ]),
+            ),
+        );
+
+        const hoja = XLSX.utils.json_to_sheet(filas);
+        hoja['!cols'] = anchosExcel(filas, 60);
+
+        const libro = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(libro, hoja, 'Desactivadas');
+
+        const hoy = new Date().toISOString().slice(0, 10);
+        XLSX.writeFile(libro, `radicaciones-desactivadas-${hoy}.xlsx`);
     };
 
     const setInfField = (campo: string, valor: string) =>
@@ -4709,6 +4982,29 @@ export default function RadicarSolicitud({
     const puedeVerSinPaquete =
         esSuperAdmin ||
         permisosUsuario['radicar-solicitud-sin-paquete']?.ver === true;
+
+    // Botón "Borrar caso" (que desactiva la radicación, no la borra): hay que
+    // asignarlo expresamente al rol. Antes era exclusivo del Super Admin.
+    const puedeBorrarCaso =
+        esSuperAdmin ||
+        permisosUsuario['radicar-solicitud-borrar-caso']?.ver === true;
+
+    // Botón "Ver desactivadas" y el botón Activar de cada fila de su modal.
+    // Son las dos acciones de una misma sub-vista, que hay que asignar
+    // expresamente: "ver" abre el modal y "editar" reactiva. Como en el resto
+    // de la matriz, "ver" es la llave de la otra.
+    const desactivadasCfg = permisosUsuario['radicar-solicitud-desactivadas'];
+    const puedeVerDesactivadas = esSuperAdmin || desactivadasCfg?.ver === true;
+    const puedeActivarDesactivadas =
+        esSuperAdmin ||
+        (desactivadasCfg?.ver === true && desactivadasCfg?.editar === true);
+
+    // Columnas de la grilla del modal de desactivadas, contando la de Acciones
+    // cuando el rol puede reactivar. La usan las filas de "cargando" y "sin
+    // resultados". Va aquí y no junto al resto de la grilla porque depende del
+    // permiso, que se resuelve más abajo.
+    const COLS_DESACTIVADAS_TOTAL =
+        COLS_DESACTIVADAS.length + (puedeActivarDesactivadas ? 1 : 0);
 
     // Formulario "Aplicar Modificaciones al Caso" (Historial): se rige por su
     // propia sub-vista del Gestor de Permisos (visible salvo que se apague).
@@ -6568,24 +6864,37 @@ export default function RadicarSolicitud({
                                             Modificar radicado
                                         </Button>
                                     )}
-                                    {esSuperAdmin && (
+                                    {puedeBorrarCaso && (
                                         <Button
                                             type="button"
                                             variant="ghost"
                                             onClick={() => {
                                                 setBorrarError(null);
+                                                setBorrarMotivo('');
                                                 setBorrarOpen(true);
                                             }}
                                             disabled={!caso}
                                             title={
                                                 caso
-                                                    ? 'Eliminar el caso consultado'
-                                                    : 'Consulta un caso para poder eliminarlo'
+                                                    ? 'Desactivar el caso consultado indicando el motivo'
+                                                    : 'Consulta un caso para poder desactivarlo'
                                             }
                                             className="gap-2 text-red-600 hover:bg-red-50 hover:text-red-700 disabled:opacity-40 dark:hover:bg-red-950"
                                         >
                                             <Trash2 className="size-4" />
                                             Borrar caso
+                                        </Button>
+                                    )}
+                                    {puedeVerDesactivadas && (
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            onClick={abrirDesactivadas}
+                                            title="Consultar las radicaciones desactivadas con su fecha, hora y motivo"
+                                            className="gap-2 text-[#2d3e83] dark:text-white"
+                                        >
+                                            <Archive className="size-4" />
+                                            Ver desactivadas
                                         </Button>
                                     )}
                                     {puedeVerSinPaquete && (
@@ -6606,6 +6915,26 @@ export default function RadicarSolicitud({
                                     <p className="mt-2 text-sm text-red-600">
                                         {histError}
                                     </p>
+                                )}
+                                {histDesactivado && (
+                                    <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                                        <p className="flex items-center gap-1.5 font-medium">
+                                            <Archive className="size-4 shrink-0" />
+                                            El caso #{histDesactivado.codrad}{' '}
+                                            está desactivado, por eso el sistema
+                                            ya no cuenta con él.
+                                        </p>
+                                        <p className="mt-1">
+                                            Desactivado el{' '}
+                                            {histDesactivado.desactivadoEn ??
+                                                '—'}{' '}
+                                            por {histDesactivado.desactivadoPor}
+                                            . Motivo:{' '}
+                                            <span className="font-medium">
+                                                {histDesactivado.motivo}
+                                            </span>
+                                        </p>
+                                    </div>
                                 )}
                                 {histOk && (
                                     <p className="mt-2 text-sm font-medium text-green-700 dark:text-green-400">
@@ -9446,21 +9775,40 @@ export default function RadicarSolicitud({
                 </DialogContent>
             </Dialog>
 
-            {/* Confirmación de borrado de caso (solo Super Admin) */}
+            {/* Desactivación de caso (solo Super Admin). No borra nada: deja
+                la radicación fuera del sistema con el motivo de la baja. */}
             <Dialog open={borrarOpen} onOpenChange={setBorrarOpen}>
                 <DialogContent className="sm:max-w-md">
                     <DialogHeader>
-                        <DialogTitle>Eliminar caso</DialogTitle>
+                        <DialogTitle>Desactivar caso</DialogTitle>
                         <DialogDescription>
-                            Esta acción no se puede deshacer. Se eliminará el
-                            caso{' '}
+                            El caso{' '}
                             <span className="font-semibold text-foreground">
                                 #{caso?.codrad}
                             </span>{' '}
-                            junto con sus procedimientos y su trazabilidad.
-                            ¿Deseas continuar?
+                            no se elimina: queda desactivado y el sistema deja
+                            de contar con él (no aparece en el Historial, los
+                            informes ni las consultas). Sus procedimientos,
+                            seguimientos y trazabilidad se conservan, y la baja
+                            se puede consultar desde el botón "Ver
+                            desactivadas".
                         </DialogDescription>
                     </DialogHeader>
+
+                    <Field label="Motivo de la desactivación *">
+                        <Textarea
+                            value={borrarMotivo}
+                            onChange={(e) => setBorrarMotivo(e.target.value)}
+                            maxLength={1000}
+                            rows={3}
+                            placeholder="Explica por qué se desactiva esta radicación…"
+                            autoFocus
+                        />
+                        <span className="text-[11px] text-muted-foreground">
+                            Queda guardado con la fecha y la hora de la baja y
+                            con tu nombre.
+                        </span>
+                    </Field>
 
                     {borrarError && (
                         <p className="text-sm text-red-600">{borrarError}</p>
@@ -9478,13 +9826,324 @@ export default function RadicarSolicitud({
                             type="button"
                             variant="destructive"
                             onClick={borrarCaso}
-                            disabled={borrando}
+                            disabled={
+                                borrando || borrarMotivo.trim().length < 5
+                            }
+                            title={
+                                borrarMotivo.trim().length < 5
+                                    ? 'Escribe el motivo para poder desactivar'
+                                    : 'Desactivar la radicación'
+                            }
                             className="gap-2"
                         >
                             {borrando && (
                                 <LoaderCircle className="size-4 animate-spin" />
                             )}
-                            Eliminar
+                            Desactivar
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* Modal "Ver desactivadas": las radicaciones dadas de baja, con la
+                fecha y hora de la desactivación, quién la hizo y el motivo. */}
+            <Dialog open={desactOpen} onOpenChange={setDesactOpen}>
+                <DialogContent className="max-h-[90vh] overflow-hidden sm:max-w-6xl">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <Archive className="size-5 text-[#2d3e83] dark:text-white" />
+                            Radicaciones desactivadas
+                        </DialogTitle>
+                        <DialogDescription>
+                            Radicaciones que se desactivaron con el botón
+                            "Borrar caso", de la más reciente a la más antigua.
+                            El sistema ya no cuenta con ellas, pero sus datos se
+                            conservan y aquí se ve cuándo se desactivó cada una,
+                            quién lo hizo y por qué.
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    <div className="flex flex-col gap-2 lg:flex-row lg:items-end">
+                        <div className="relative flex-1">
+                            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                            <Input
+                                value={desactFiltro}
+                                onChange={(e) =>
+                                    setDesactFiltro(e.target.value)
+                                }
+                                placeholder="Filtrar por N° caso, documento, paciente, EPS, especialidad, servicio, estado, usuario o motivo…"
+                                className="pl-9"
+                            />
+                        </div>
+                        <Field label="Desactivadas desde" className="lg:w-44">
+                            <Input
+                                type="date"
+                                value={desactDesde}
+                                max={desactHasta || undefined}
+                                onChange={(e) => setDesactDesde(e.target.value)}
+                            />
+                        </Field>
+                        <Field label="Desactivadas hasta" className="lg:w-44">
+                            <Input
+                                type="date"
+                                value={desactHasta}
+                                min={desactDesde || undefined}
+                                onChange={(e) => setDesactHasta(e.target.value)}
+                            />
+                        </Field>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={exportarDesactivadasExcel}
+                            disabled={desactOrdenadas.length === 0}
+                            title="Descargar en Excel lo que muestra la grilla"
+                            className="gap-2 text-green-700 disabled:opacity-40 dark:text-green-400"
+                        >
+                            <FileSpreadsheet className="size-4" />
+                            Exportar a Excel
+                        </Button>
+                    </div>
+
+                    {desactError && (
+                        <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+                            {desactError}
+                        </div>
+                    )}
+
+                    {desactOk && (
+                        <div className="rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300">
+                            {desactOk}
+                        </div>
+                    )}
+
+                    <div className="max-h-[60vh] overflow-auto rounded-lg border">
+                        <table className="w-full min-w-[1400px] text-sm">
+                            <thead className="sticky top-0 z-10 bg-muted/80 backdrop-blur">
+                                <tr className="text-left text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+                                    {COLS_DESACTIVADAS.map(([col, titulo]) => (
+                                        <ThOrdenable
+                                            key={col}
+                                            col={col}
+                                            orden={desactOrden}
+                                            onOrdenar={(c) =>
+                                                setDesactOrden((o) =>
+                                                    siguienteOrden(o, c),
+                                                )
+                                            }
+                                        >
+                                            {titulo}
+                                        </ThOrdenable>
+                                    ))}
+                                    {/* Fuera de COLS_DESACTIVADAS: no es un
+                                        dato que se ordene ni que se exporte. */}
+                                    {puedeActivarDesactivadas && (
+                                        <th className="px-3 py-2">Acciones</th>
+                                    )}
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y">
+                                {desactLoading && (
+                                    <tr>
+                                        <td
+                                            colSpan={COLS_DESACTIVADAS_TOTAL}
+                                            className="px-3 py-8 text-center text-muted-foreground"
+                                        >
+                                            <LoaderCircle className="mx-auto size-5 animate-spin" />
+                                        </td>
+                                    </tr>
+                                )}
+                                {!desactLoading &&
+                                    desactOrdenadas.length === 0 && (
+                                        <tr>
+                                            <td
+                                                colSpan={
+                                                    COLS_DESACTIVADAS_TOTAL
+                                                }
+                                                className="px-3 py-8 text-center text-muted-foreground"
+                                            >
+                                                {desactRows.length === 0
+                                                    ? 'No hay radicaciones desactivadas.'
+                                                    : 'Ningún registro coincide con el filtro.'}
+                                            </td>
+                                        </tr>
+                                    )}
+                                {!desactLoading &&
+                                    desactOrdenadas.map((r) => (
+                                        <tr
+                                            key={r.codrad}
+                                            className="hover:bg-muted/40"
+                                        >
+                                            <td className="px-3 py-2 font-semibold whitespace-nowrap text-[#2d3e83] dark:text-white">
+                                                #{r.radicado}
+                                            </td>
+                                            <td className="px-3 py-2 whitespace-nowrap">
+                                                {r.ambito}
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                {r.paciente}
+                                            </td>
+                                            <td className="px-3 py-2 whitespace-nowrap">
+                                                {r.tipoDocumento}
+                                            </td>
+                                            <td className="px-3 py-2 whitespace-nowrap">
+                                                {r.documento}
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                {r.eps}
+                                            </td>
+                                            <td className="px-3 py-2 whitespace-nowrap">
+                                                {r.telefonos}
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                {r.especialidad}
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                {r.servicio}
+                                            </td>
+                                            <td className="px-3 py-2 whitespace-nowrap">
+                                                {r.estado}
+                                            </td>
+                                            <td className="px-3 py-2 whitespace-nowrap">
+                                                {r.fechaRadicacion ?? '—'}
+                                            </td>
+                                            <td className="px-3 py-2 font-medium whitespace-nowrap">
+                                                {r.desactivadoEn ?? '—'}
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                {r.desactivadoPor}
+                                            </td>
+                                            <td className="max-w-[22rem] px-3 py-2 break-words whitespace-pre-wrap">
+                                                {r.motivo}
+                                            </td>
+                                            {puedeActivarDesactivadas && (
+                                                <td className="px-3 py-2 whitespace-nowrap">
+                                                    <Button
+                                                        type="button"
+                                                        variant="outline"
+                                                        size="sm"
+                                                        onClick={() => {
+                                                            setActivarFila(r);
+                                                            setActivarMotivo(
+                                                                '',
+                                                            );
+                                                            setActivarError(
+                                                                null,
+                                                            );
+                                                        }}
+                                                        disabled={
+                                                            activando ||
+                                                            activarFila !== null
+                                                        }
+                                                        title="Devolver esta radicación al sistema"
+                                                        className="gap-1 text-green-700 disabled:opacity-40 dark:text-green-400"
+                                                    >
+                                                        <ArchiveRestore className="size-3.5" />
+                                                        Activar
+                                                    </Button>
+                                                </td>
+                                            )}
+                                        </tr>
+                                    ))}
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <DialogFooter>
+                        <span className="mr-auto self-center text-xs text-muted-foreground">
+                            {desactFiltradas.length}
+                            {hayFiltroDesactivadas
+                                ? ` de ${desactRows.length}`
+                                : ''}{' '}
+                            radicaci
+                            {desactFiltradas.length === 1 ? 'ón' : 'ones'}{' '}
+                            desactivada
+                            {desactFiltradas.length === 1 ? '' : 's'}
+                        </span>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => setDesactOpen(false)}
+                        >
+                            Cerrar
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* Confirmación del botón Activar de una fila del modal anterior.
+                Se pide confirmación porque la radicación vuelve a contar en
+                todo el sistema, no solo en el Historial. */}
+            <Dialog
+                open={activarFila !== null}
+                onOpenChange={(abierto) => {
+                    if (!abierto) {
+                        setActivarFila(null);
+                        setActivarMotivo('');
+                        setActivarError(null);
+                    }
+                }}
+            >
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <ArchiveRestore className="size-5 text-green-700 dark:text-green-400" />
+                            Activar nuevamente el caso
+                        </DialogTitle>
+                        <DialogDescription>
+                            El caso{' '}
+                            <span className="font-semibold text-foreground">
+                                #{activarFila?.radicado}
+                            </span>{' '}
+                            vuelve al sistema tal como estaba antes de la baja:
+                            se verá otra vez en el Historial, los informes, las
+                            consultas y Ver programados. Se desactivó el{' '}
+                            {activarFila?.desactivadoEn ?? '—'} por{' '}
+                            {activarFila?.desactivadoPor} con el motivo "
+                            {activarFila?.motivo}".
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    <Field label="Motivo de la activación (opcional)">
+                        <Textarea
+                            value={activarMotivo}
+                            onChange={(e) => setActivarMotivo(e.target.value)}
+                            maxLength={1000}
+                            rows={3}
+                            placeholder="Si quieres, explica por qué se reactiva…"
+                        />
+                        <span className="text-[11px] text-muted-foreground">
+                            La activación queda en la bitácora del caso con tu
+                            nombre y la fecha, escribas motivo o no.
+                        </span>
+                    </Field>
+
+                    {activarError && (
+                        <p className="text-sm text-red-600">{activarError}</p>
+                    )}
+
+                    <DialogFooter>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => {
+                                setActivarFila(null);
+                                setActivarMotivo('');
+                                setActivarError(null);
+                            }}
+                        >
+                            Cancelar
+                        </Button>
+                        <Button
+                            type="button"
+                            onClick={activarCaso}
+                            disabled={activando}
+                            className="gap-2 text-white"
+                            style={{ backgroundColor: BRAND }}
+                        >
+                            {activando && (
+                                <LoaderCircle className="size-4 animate-spin" />
+                            )}
+                            Activar
                         </Button>
                     </DialogFooter>
                 </DialogContent>

@@ -1393,7 +1393,7 @@ test('un caso sin paquete responde 404 al pedir el PDF', function () {
         ->assertNotFound();
 });
 
-test('borrar un caso borra tambien el PDF del paquete', function () {
+test('desactivar un caso conserva el PDF del paquete', function () {
     Storage::fake('public');
     $admin = User::factory()->create();
     $caso = RadicarCaso::create(['Ndocumento' => '9800', 'estRad' => '1']);
@@ -1405,10 +1405,14 @@ test('borrar un caso borra tambien el PDF del paquete', function () {
     Storage::disk('public')->assertExists($ruta);
 
     $this->actingAs($admin)
-        ->deleteJson("/tools/radicar-solicitud/{$caso->codrad}")
+        ->deleteJson("/tools/radicar-solicitud/{$caso->codrad}", [
+            'motivo' => 'Radicación duplicada',
+        ])
         ->assertOk();
 
-    Storage::disk('public')->assertMissing($ruta);
+    // El botón ya no borra: desactiva. El PDF se queda donde está, porque la
+    // radicación se puede seguir consultando desde "Ver desactivadas".
+    Storage::disk('public')->assertExists($ruta);
 });
 
 test('el copago viaja en la consulta del caso', function () {
@@ -1427,7 +1431,7 @@ test('el copago viaja en la consulta del caso', function () {
         ->assertJsonPath('caso.valorCopago', '12345.67');
 });
 
-test('borrar un caso borra tambien su bitacora', function () {
+test('desactivar un caso conserva su bitacora y le anota la baja con el motivo', function () {
     $admin = User::factory()->create();
     $caso = RadicarCaso::create(['Ndocumento' => '8400', 'estRad' => '1']);
     TrazabilidadCaso::create([
@@ -1438,10 +1442,24 @@ test('borrar un caso borra tambien su bitacora', function () {
     ]);
 
     $this->actingAs($admin)
-        ->deleteJson("/tools/radicar-solicitud/{$caso->codrad}")
+        ->deleteJson("/tools/radicar-solicitud/{$caso->codrad}", [
+            'motivo' => 'Se radicó en la sede equivocada',
+        ])
         ->assertOk();
 
-    $this->assertDatabaseMissing('trazabilidad_caso', ['codrad' => $caso->codrad]);
+    // La bitácora no se toca y la desactivación queda como un evento más, con
+    // el motivo: es el rastro de quién dio de baja la radicación y por qué.
+    $this->assertDatabaseHas('trazabilidad_caso', [
+        'codrad' => $caso->codrad,
+        'evento' => 'creacion',
+    ]);
+    $this->assertDatabaseHas('trazabilidad_caso', [
+        'codrad' => $caso->codrad,
+        'evento' => 'desactivacion',
+        'etiqueta' => 'Radicación desactivada',
+        'nuevo' => 'Se radicó en la sede equivocada',
+        'user_id' => $admin->id,
+    ]);
 });
 
 test('informe filtra por numero de documento del paciente', function () {
@@ -1650,7 +1668,7 @@ test('Fecha Inicial y Final del informe filtran por el momento de los movimiento
         ->assertJsonValidationErrors('fechaInicial');
 });
 
-test('super admin can delete a case with its procedures and trazabilidad', function () {
+test('super admin desactiva un caso sin borrar sus procedimientos ni sus seguimientos', function () {
     $admin = User::factory()->create(); // el factory crea Super Admin por defecto
     $caso = RadicarCaso::create(['Ndocumento' => '4321']);
     $cups = Cups::create(['Nombre' => 'P', 'Estado' => true]);
@@ -1665,24 +1683,170 @@ test('super admin can delete a case with its procedures and trazabilidad', funct
     ]);
 
     $this->actingAs($admin)
-        ->deleteJson("/tools/radicar-solicitud/{$caso->codrad}")
+        ->deleteJson("/tools/radicar-solicitud/{$caso->codrad}", [
+            'motivo' => 'La EPS retiró la solicitud',
+        ])
         ->assertOk()
-        ->assertJson(['ok' => true]);
+        ->assertJson(['ok' => true])
+        ->assertJsonPath('desactivado.codrad', $caso->codrad)
+        ->assertJsonPath('desactivado.motivo', 'La EPS retiró la solicitud')
+        ->assertJsonPath('desactivado.desactivadoPor', $admin->name);
 
-    $this->assertDatabaseMissing('RadicarCaso', ['codrad' => $caso->codrad]);
-    $this->assertDatabaseMissing('cuvsAnezados', ['codRadicado' => (string) $caso->codrad]);
-    $this->assertDatabaseMissing('seguimiento_caso', ['codrad' => $caso->codrad]);
+    // Nada se borra: la radicación, sus CUPS y sus seguimientos siguen ahí.
+    $this->assertDatabaseHas('RadicarCaso', ['codrad' => $caso->codrad]);
+    $this->assertDatabaseHas('cuvsAnezados', ['codRadicado' => (string) $caso->codrad]);
+    $this->assertDatabaseHas('seguimiento_caso', ['codrad' => $caso->codrad]);
+
+    // Lo que cambia es que queda marcada, con quién la desactivó y por qué.
+    $desactivado = RadicarCaso::withoutGlobalScope('activo')->find($caso->codrad);
+    expect($desactivado->desactivado_en)->not->toBeNull()
+        ->and($desactivado->desactivado_por)->toBe($admin->id)
+        ->and($desactivado->desactivado_motivo)->toBe('La EPS retiró la solicitud');
+
+    // Y el sistema deja de contar con ella: ni la encuentra por su
+    // consecutivo (alcance global del modelo) ni sale en el informe.
+    expect(RadicarCaso::find($caso->codrad))->toBeNull();
 });
 
-test('a non super admin cannot delete a case', function () {
+test('desactivar exige el motivo y sin el la radicacion sigue activa', function () {
+    $admin = User::factory()->create();
+    $caso = RadicarCaso::create(['Ndocumento' => '4323']);
+
+    $this->actingAs($admin)
+        ->deleteJson("/tools/radicar-solicitud/{$caso->codrad}")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('motivo');
+
+    // Un motivo de una palabra tampoco sirve: la baja se audita después.
+    $this->actingAs($admin)
+        ->deleteJson("/tools/radicar-solicitud/{$caso->codrad}", ['motivo' => 'no'])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('motivo');
+
+    expect(RadicarCaso::find($caso->codrad))->not->toBeNull();
+});
+
+test('una radicacion desactivada sale del Historial, del informe y de la grilla', function () {
+    $admin = User::factory()->create();
+    $activa = RadicarCaso::create(['Ndocumento' => '4330', 'estRad' => '1']);
+    $baja = RadicarCaso::create(['Ndocumento' => '4331', 'estRad' => '1']);
+
+    $this->actingAs($admin)
+        ->deleteJson("/tools/radicar-solicitud/{$baja->codrad}", [
+            'motivo' => 'Paciente atendido en otra institución',
+        ])
+        ->assertOk();
+
+    // Búsqueda del Historial: no la entrega, pero avisa que está desactivada
+    // con su fecha y su motivo en vez de responder que no existe.
+    $this->actingAs($admin)
+        ->getJson('/tools/radicar-solicitud/buscar-caso?q='.$baja->codrad)
+        ->assertOk()
+        ->assertJsonPath('found', false)
+        ->assertJsonPath('desactivado.codrad', $baja->codrad)
+        ->assertJsonPath('desactivado.motivo', 'Paciente atendido en otra institución')
+        ->assertJsonPath('desactivado.desactivadoPor', $admin->name);
+
+    // La activa se sigue consultando igual.
+    $this->actingAs($admin)
+        ->getJson('/tools/radicar-solicitud/buscar-caso?q='.$activa->codrad)
+        ->assertOk()
+        ->assertJsonPath('found', true);
+
+    // El informe de trazabilidad tampoco la cuenta.
+    $codrads = collect($this->actingAs($admin)
+        ->getJson('/tools/radicar-solicitud/informe')
+        ->assertOk()
+        ->json('rows'))->pluck('codrad')->unique()->values()->all();
+
+    expect($codrads)->toContain($activa->codrad)
+        ->and($codrads)->not->toContain($baja->codrad);
+
+    // Ni la grilla de radicaciones del Historial.
+    $this->actingAs($admin)
+        ->get('/tools/radicar-solicitud')
+        ->assertOk()
+        ->assertInertia(function (Assert $page) use ($activa, $baja) {
+            $codrads = collect($page->toArray()['props']['casosLista'])
+                ->pluck('codrad')->all();
+
+            expect($codrads)->toContain($activa->codrad)
+                ->and($codrads)->not->toContain($baja->codrad);
+
+            return $page;
+        });
+
+    // Y deja de poderse modificar: el modal Modificar Radicado no la alcanza.
+    $this->actingAs($admin)
+        ->putJson("/tools/radicar-solicitud/{$baja->codrad}", [])
+        ->assertNotFound();
+});
+
+test('el modal de desactivadas lista la baja con su fecha, hora, autor y motivo', function () {
+    $admin = User::factory()->create(['name' => 'Ana', 'Apellido1' => 'Gómez']);
+    User::factory()->create([
+        'rol' => 'paciente',
+        'Numero_D' => '4340',
+        'name' => 'Pedro',
+        'Apellido1' => 'Ruiz',
+        'tipo_Docu' => 'CC',
+        'Eps' => 'EPS Z',
+    ]);
+    $activa = RadicarCaso::create(['Ndocumento' => '4341', 'estRad' => '1']);
+    $baja = RadicarCaso::create(['Ndocumento' => '4340', 'estRad' => '1']);
+
+    $this->actingAs($admin)
+        ->deleteJson("/tools/radicar-solicitud/{$baja->codrad}", [
+            'motivo' => 'Error de digitación en la autorización',
+        ])
+        ->assertOk();
+
+    $rows = collect($this->actingAs($admin)
+        ->getJson('/tools/radicar-solicitud/desactivadas')
+        ->assertOk()
+        ->json('rows'));
+
+    // Solo las desactivadas, nunca las activas.
+    expect($rows->pluck('codrad')->all())->toBe([$baja->codrad]);
+
+    $fila = $rows->first();
+    expect($fila['motivo'])->toBe('Error de digitación en la autorización')
+        ->and($fila['desactivadoPor'])->toBe('Ana Gómez')
+        // 'AAAA-MM-DD HH:mm': la vista muestra fecha y hora de la baja.
+        ->and($fila['desactivadoEn'])->toMatch('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/')
+        ->and($fila['paciente'])->toBe('Pedro Ruiz')
+        ->and($fila['documento'])->toBe('4340')
+        ->and($fila['eps'])->toBe('EPS Z')
+        ->and($fila['radicado'])->toBe((string) $baja->codrad);
+
+    expect($activa->refresh()->desactivado_en)->toBeNull();
+});
+
+// Los dos botones se asignan por rol en el Gestor de Permisos (sub-vistas
+// radicar-solicitud-borrar-caso y radicar-solicitud-desactivadas); el reparto
+// se prueba en DesactivarRadicacionTest. Aquí solo se comprueba que sin
+// asignar no los tiene nadie más que el Super Admin.
+
+test('sin el botón asignado no se consultan las radicaciones desactivadas', function () {
+    $operador = User::factory()->create(['rol' => 'Operador']);
+
+    $this->actingAs($operador)
+        ->getJson('/tools/radicar-solicitud/desactivadas')
+        ->assertForbidden();
+});
+
+test('sin el botón Borrar caso asignado no se desactiva una radicación', function () {
     $operador = User::factory()->create(['rol' => 'Operador']);
     $caso = RadicarCaso::create(['Ndocumento' => '4322']);
 
     $this->actingAs($operador)
-        ->deleteJson("/tools/radicar-solicitud/{$caso->codrad}")
+        ->deleteJson("/tools/radicar-solicitud/{$caso->codrad}", [
+            'motivo' => 'Prueba de permisos',
+        ])
         ->assertForbidden();
 
     $this->assertDatabaseHas('RadicarCaso', ['codrad' => $caso->codrad]);
+    expect($caso->refresh()->desactivado_en)->toBeNull();
 });
 
 test('crear paciente creates a user and returns its data with agreements', function () {

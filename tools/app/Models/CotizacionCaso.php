@@ -59,5 +59,15 @@ class CotizacionCaso extends Model
                 );
             }
         });
+
+        // Igual que el filtro de sede, pero para las radicaciones
+        // desactivadas: su PDF se abre por id, así que sin esto una cotización
+        // de una radicación dada de baja se seguiría leyendo.
+        static::addGlobalScope('casoActivo', function (Builder $query) {
+            $query->whereIn(
+                $query->qualifyColumn('codrad'),
+                RadicarCaso::withoutGlobalScope('sede')->select('codrad'),
+            );
+        });
     }
 }

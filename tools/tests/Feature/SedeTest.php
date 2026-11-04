@@ -157,9 +157,12 @@ test('una radicacion de la otra sede no se alcanza por su url', function () {
 
     expect(RadicarCaso::withoutGlobalScope('sede')->find($cartago->codrad))->not->toBeNull();
 
-    // Desde su propia sede sí se alcanza.
+    // Desde su propia sede sí se alcanza. El botón desactiva, no borra, así
+    // que exige el motivo.
     $this->actingAs($admin)->withSession(['sede' => Sede::CARTAGO])
-        ->deleteJson("/tools/radicar-solicitud/{$cartago->codrad}")
+        ->deleteJson("/tools/radicar-solicitud/{$cartago->codrad}", [
+            'motivo' => 'Prueba de alcance por sede',
+        ])
         ->assertOk();
 });
 

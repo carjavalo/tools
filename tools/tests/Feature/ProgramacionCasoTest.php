@@ -863,3 +863,38 @@ test('editar una programación no puede dejarla igual a otra', function () {
     $this->actingAs($admin)->putJson($url, ['fecha_programacion' => '2026-11-06T14:00'])->assertOk();
     expect($otra->refresh()->fecha_programacion->format('Y-m-d H:i'))->toBe('2026-11-06 14:00');
 });
+
+test('desactivar la radicacion saca su programacion de Ver programados', function () {
+    $admin = User::factory()->create();
+    $activa = RadicarCaso::create(['Ndocumento' => '4290', 'estRad' => '1']);
+    $baja = RadicarCaso::create(['Ndocumento' => '4291', 'estRad' => '1']);
+
+    $deLaActiva = ProgramacionCaso::create(['codrad' => $activa->codrad]);
+    $deLaBaja = ProgramacionCaso::create(['codrad' => $baja->codrad]);
+
+    $this->actingAs($admin)
+        ->deleteJson("/tools/radicar-solicitud/{$baja->codrad}", [
+            'motivo' => 'La cirugía se canceló y la radicación se rehizo',
+        ])
+        ->assertOk();
+
+    // El sistema deja de contar con la radicación: su cirugía programada ya no
+    // sale en la grilla.
+    $ids = collect($this->actingAs($admin)
+        ->getJson('/tools/radicar-solicitud/programados')
+        ->assertOk()->json('rows'))->pluck('id')->all();
+
+    expect($ids)->toBe([$deLaActiva->id]);
+
+    // Ni se puede editar o borrar por su id, que es por donde entran los
+    // botones de cada fila.
+    $this->actingAs($admin)
+        ->putJson("/tools/radicar-solicitud/programacion/{$deLaBaja->id}", [])
+        ->assertNotFound();
+    $this->actingAs($admin)
+        ->deleteJson("/tools/radicar-solicitud/programacion/{$deLaBaja->id}")
+        ->assertNotFound();
+
+    // Pero la fila sigue en la base: nada se borró.
+    $this->assertDatabaseHas('programacion_caso', ['id' => $deLaBaja->id]);
+});

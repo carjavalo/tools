@@ -231,6 +231,41 @@ class RadicarCasoController extends Controller
     }
 
     /**
+     * ¿El rol del usuario tiene asignada una sub-vista de botón con esa
+     * acción? Es la regla de las sub-vistas que se asignan expresamente: sin
+     * fila guardada, no se autoriza. "ver" es la llave de las demás acciones,
+     * así que se exige siempre. El Super Admin no se configura: lo tiene todo.
+     *
+     * Lo usan los botones "Borrar caso" y "Ver desactivadas" del Historial.
+     * El middleware ya los filtra, pero la comprobación se repite aquí para
+     * que el endpoint no dependa de que la ruta siga pasando por él.
+     */
+    private function botonAsignado(Request $request, string $vista, string $accion = 'ver'): bool
+    {
+        $user = $request->user();
+
+        if (! $user) {
+            return false;
+        }
+
+        if ($user->isSuperAdmin()) {
+            return true;
+        }
+
+        $role = Role::where('Nombre', $user->rol)->first();
+
+        if (! $role) {
+            return false;
+        }
+
+        $permiso = Permiso::where('role_id', $role->id)
+            ->where('vista', $vista)
+            ->first();
+
+        return $permiso !== null && $permiso->ver && (bool) $permiso->{$accion};
+    }
+
+    /**
      * ¿Puede abrir el PDF de una cotización?
      *
      * Lo autoriza cualquiera de las tres pantallas donde ese archivo se
@@ -1412,13 +1447,48 @@ class RadicarCasoController extends Controller
         }
 
         if (! $caso) {
-            return response()->json(['found' => false]);
+            // No está activa, pero puede estar desactivada: se dice en vez de
+            // responder "no existe", que es lo que confundía a quien busca una
+            // radicación que alguien dio de baja.
+            return response()->json([
+                'found' => false,
+                'desactivado' => $this->resumenDesactivado($q),
+            ]);
         }
 
         return response()->json([
             'found' => true,
             'caso' => $this->casoDetalle($caso),
         ]);
+    }
+
+    /**
+     * ¿Lo que se buscó corresponde a una radicación desactivada? Devuelve su
+     * consecutivo, cuándo se desactivó y el motivo, para avisarlo en la
+     * búsqueda del Historial. null si no hay ninguna.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function resumenDesactivado(string $q): ?array
+    {
+        $query = RadicarCaso::withoutGlobalScope('activo')->whereNotNull('desactivado_en');
+
+        $caso = ctype_digit($q)
+            ? (clone $query)->whereKey((int) $q)->first()
+            : null;
+
+        $caso ??= $query->where('Ndocumento', $q)->orderByDesc('codrad')->first();
+
+        if (! $caso) {
+            return null;
+        }
+
+        return [
+            'codrad' => $caso->codrad,
+            'desactivadoEn' => optional($caso->desactivado_en)->format('Y-m-d H:i'),
+            'desactivadoPor' => $this->nombreUsuario($caso->desactivadoPor) ?? '—',
+            'motivo' => trim((string) $caso->desactivado_motivo) ?: '—',
+        ];
     }
 
     /**
@@ -2095,28 +2165,167 @@ class RadicarCasoController extends Controller
      */
     public function destroyCaso(Request $request, RadicarCaso $caso): JsonResponse
     {
-        abort_unless($request->user()?->isSuperAdmin() ?? false, 403);
+        abort_unless($this->botonAsignado($request, 'radicar-solicitud-borrar-caso'), 403);
 
-        // El PDF del paquete se va con el caso: si no, queda ocupando disco
-        // sin ninguna fila que lo referencie.
-        if ($caso->paquete) {
-            Almacenamiento::eliminar($caso->paquete);
+        $data = $request->validate(
+            ['motivo' => ['required', 'string', 'min:5', 'max:1000']],
+            [
+                'motivo.required' => 'Escribe el motivo por el cual se desactiva la radicación.',
+                'motivo.min' => 'El motivo es muy corto: explica en pocas palabras por qué se desactiva.',
+                'motivo.max' => 'El motivo no puede pasar de 1000 caracteres.',
+            ],
+        );
+
+        $caso->desactivar($data['motivo'], $request->user()?->id);
+
+        // Queda en la bitácora del caso como un evento más, con el motivo: el
+        // informe de trazabilidad ya no la alcanza (el alcance 'activo' la
+        // excluye), pero la fila está ahí si la radicación se reactiva y la
+        // auditoría la sigue viendo.
+        $this->registrarEvento(
+            $caso->codrad,
+            $request,
+            'desactivacion',
+            'Radicación desactivada',
+            null,
+            $data['motivo'],
+        );
+
+        return response()->json([
+            'ok' => true,
+            'desactivado' => [
+                'codrad' => $caso->codrad,
+                'desactivadoEn' => optional($caso->desactivado_en)->format('Y-m-d H:i'),
+                'desactivadoPor' => $this->nombreUsuario($request->user()) ?? '—',
+                'motivo' => $caso->desactivado_motivo,
+            ],
+        ]);
+    }
+
+    /**
+     * Modal "Radicaciones desactivadas" del Historial: las radicaciones que se
+     * desactivaron con el botón "Borrar caso", de la más reciente a la más
+     * antigua, con la fecha y hora de la desactivación, quién la hizo y el
+     * motivo que escribió.
+     *
+     * Es la única consulta que quita el alcance global 'activo'. El de sede se
+     * conserva: cada sede ve las suyas, igual que el resto del Historial.
+     *
+     * Va completa, sin tope de filas: son las bajas, no el día a día, y la
+     * grilla se filtra y se exporta desde el navegador.
+     */
+    public function desactivadas(Request $request): JsonResponse
+    {
+        abort_unless($this->botonAsignado($request, 'radicar-solicitud-desactivadas'), 403);
+        $this->ampliarLimites();
+
+        $casos = RadicarCaso::withoutGlobalScope('activo')
+            ->whereNotNull('desactivado_en')
+            ->orderByDesc('desactivado_en')
+            ->orderByDesc('codrad')
+            ->get([
+                'codrad', 'ambito', 'consec_hosp', 'Ndocumento', 'Codesp',
+                'codservicio', 'estRad', 'created_at',
+                'desactivado_en', 'desactivado_por', 'desactivado_motivo',
+            ]);
+
+        if ($casos->isEmpty()) {
+            return response()->json(['rows' => []]);
         }
 
-        CupsAnezado::where('codRadicado', (string) $caso->codrad)->delete();
-        SeguimientoCaso::where('codrad', $caso->codrad)->delete();
-        // La bitácora del caso se elimina con él: sin la radicación, sus
-        // filas quedarían huérfanas y el informe no podría ubicarlas.
-        TrazabilidadCaso::where('codrad', $caso->codrad)->delete();
-        CotizacionCaso::where('codrad', $caso->codrad)->each(function ($cot) {
-            if ($cot->adjunto) {
-                Almacenamiento::eliminar($cot->adjunto);
-            }
-            $cot->delete();
-        });
-        $caso->delete();
+        $especialidades = Especialidad::pluck('Nombre', 'espcodser');
+        $servicios = Serasignado::pluck('nombre', 'codigo');
+        $estados = EstRadicado::pluck('Nombre', 'id');
 
-        return response()->json(['ok' => true]);
+        $pacientes = User::whereIn('Numero_D', $casos->pluck('Ndocumento')->filter()->unique())
+            ->get(['Numero_D', 'name', 'Apellido1', 'apellido2', 'tipo_Docu', 'Eps', 'Telefono1', 'telefono2'])
+            ->keyBy('Numero_D');
+
+        $autores = User::whereIn('id', $casos->pluck('desactivado_por')->filter()->unique())
+            ->get(['id', 'name', 'Apellido1', 'apellido2'])
+            ->keyBy('id');
+
+        $filas = $casos->map(function (RadicarCaso $caso) use ($especialidades, $servicios, $estados, $pacientes, $autores) {
+            $p = $pacientes->get($caso->Ndocumento);
+
+            return [
+                'codrad' => $caso->codrad,
+                // Los hospitalarios se muestran con su consecutivo propio y la
+                // «H», igual que en su pestaña (1H, 2H…).
+                'radicado' => $caso->ambito === RadicarCaso::HOSPITALARIO && $caso->consec_hosp
+                    ? $caso->consec_hosp.'H'
+                    : (string) $caso->codrad,
+                'ambito' => RadicarCaso::AMBITOS[$caso->ambito] ?? '—',
+                'paciente' => $this->nombreUsuario($p) ?? '—',
+                'tipoDocumento' => $p?->tipo_Docu ?: '—',
+                'documento' => $caso->Ndocumento ?? '—',
+                'eps' => $p?->Eps ?: '—',
+                'telefonos' => $p
+                    ? (trim(implode(' / ', array_filter([$p->Telefono1, $p->telefono2]))) ?: '—')
+                    : '—',
+                'especialidad' => $caso->Codesp ? ($especialidades[$caso->Codesp] ?? $caso->Codesp) : '—',
+                'servicio' => $caso->codservicio ? ($servicios[$caso->codservicio] ?? $caso->codservicio) : '—',
+                'estado' => $caso->estRad ? ($estados[(int) $caso->estRad] ?? $caso->estRad) : '—',
+                'fechaRadicacion' => optional($caso->created_at)->format('Y-m-d H:i'),
+                'desactivadoEn' => optional($caso->desactivado_en)->format('Y-m-d H:i'),
+                'desactivadoPor' => $this->nombreUsuario($autores->get($caso->desactivado_por)) ?? '—',
+                'motivo' => trim((string) $caso->desactivado_motivo) ?: '—',
+            ];
+        })->values()->all();
+
+        return response()->json(['rows' => $filas]);
+    }
+
+    /**
+     * Botón "Activar" de cada fila del modal "Radicaciones desactivadas":
+     * devuelve la radicación al sistema. Queda igual que antes de la baja
+     * —nada se había borrado— y vuelve a aparecer en el Historial, los
+     * informes, las consultas y Ver programados.
+     *
+     * El motivo es opcional: la reactivación se puede justificar, pero lo que
+     * hay que explicar es la baja, no el deshacerla. Pase o no motivo, queda
+     * un evento en la bitácora del caso con el de la desactivación que se
+     * revierte, para que el rastro no se pierda al limpiar las columnas.
+     *
+     * El caso se resuelve a mano y no por la ruta: el alcance global 'activo'
+     * del modelo haría que una radicación desactivada no se encontrara nunca.
+     * El de sede se conserva, así que no se reactiva una de la otra sede.
+     */
+    public function activarCaso(Request $request, int $codrad): JsonResponse
+    {
+        abort_unless(
+            $this->botonAsignado($request, 'radicar-solicitud-desactivadas', 'editar'),
+            403,
+        );
+
+        $data = $request->validate(
+            ['motivo' => ['nullable', 'string', 'max:1000']],
+            ['motivo.max' => 'El motivo no puede pasar de 1000 caracteres.'],
+        );
+
+        $caso = RadicarCaso::withoutGlobalScope('activo')
+            ->whereNotNull('desactivado_en')
+            ->whereKey($codrad)
+            ->first();
+
+        abort_if($caso === null, 404);
+
+        $motivoBaja = trim((string) $caso->desactivado_motivo);
+        $caso->reactivar();
+
+        $this->registrarEvento(
+            $caso->codrad,
+            $request,
+            'activacion',
+            'Radicación activada nuevamente',
+            $motivoBaja !== '' ? $motivoBaja : null,
+            trim((string) ($data['motivo'] ?? '')) ?: null,
+        );
+
+        return response()->json([
+            'ok' => true,
+            'caso' => $this->casoDetalle($caso->refresh()),
+        ]);
     }
 
     /**

@@ -52,7 +52,13 @@ class DocumentoPacienteObserver
 
         // El paciente es de ambas sedes: se repuntan también sus radicaciones
         // de la sede en la que no está quien edita, o allá quedarían huérfanas.
-        $casos = RadicarCaso::withoutGlobalScope('sede')->where('Ndocumento', $anterior)->get();
+        // También las desactivadas: su fila sigue ahí y el modal
+        // "Radicaciones desactivadas" muestra el paciente resolviéndolo por
+        // este documento, así que debe quedar apuntando al nuevo.
+        $casos = RadicarCaso::withoutGlobalScope('sede')
+            ->withoutGlobalScope('activo')
+            ->where('Ndocumento', $anterior)
+            ->get();
 
         if ($casos->isEmpty()) {
             return;
