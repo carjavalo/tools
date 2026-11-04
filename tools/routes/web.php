@@ -92,6 +92,7 @@ Route::prefix('tools')->name('tools.')->group(function () {
         Route::get('radicar-solicitud/programados', [App\Http\Controllers\RadicarCasoController::class, 'programados'])->name('radicar-solicitud.programados');
         Route::get('radicar-solicitud/sin-paquete', [App\Http\Controllers\RadicarCasoController::class, 'sinPaquete'])->name('radicar-solicitud.sin-paquete');
         Route::get('radicar-solicitud/desactivadas', [App\Http\Controllers\RadicarCasoController::class, 'desactivadas'])->name('radicar-solicitud.desactivadas');
+        Route::get('radicar-solicitud/seguimiento-radicados', [App\Http\Controllers\RadicarCasoController::class, 'seguimientoRadicados'])->name('radicar-solicitud.seguimiento-radicados');
         // Botón Activar de cada fila del modal de desactivadas. Va bajo
         // /desactivadas/{codrad} —y no bajo /{caso}— porque el parámetro no se
         // puede resolver por la ruta: el alcance global del modelo esconde las

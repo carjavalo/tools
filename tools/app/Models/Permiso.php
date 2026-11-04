@@ -55,6 +55,12 @@ class Permiso extends Model
         // no se podía repartir; ahora se asigna aquí, expresamente, igual que
         // los demás botones del Historial.
         ['key' => 'radicar-solicitud-borrar-caso', 'titulo' => 'Botón Borrar caso (Historial)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        // Botón "Seguimiento Radicados": modal de auditoría con cuánto tiempo
+        // pasa cada radicación en cada estado, cambio por cambio, con la fecha,
+        // la hora y quién lo hizo. El botón aparece en Nueva Radicación,
+        // Radicado Hospitalario, Historial, Informes, Consultas y Consulta
+        // General, pero el permiso es uno solo. Apagado hasta asignarlo.
+        ['key' => 'radicar-solicitud-seguimiento-radicados', 'titulo' => 'Botón Seguimiento Radicados', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
         ['key' => 'radicar-solicitud-cotizaciones', 'titulo' => 'Formulario Cotizaciones de Conceptos No Convenidos (Historial)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
         // Versión reducida del formulario Aplicar Modificaciones: solo Estado
         // Actual, Fecha Recibido Serv y Observaciones CCX. Es para los perfiles
@@ -153,6 +159,7 @@ class Permiso extends Model
         'radicar-solicitud-sin-paquete',
         'radicar-solicitud-desactivadas',
         'radicar-solicitud-borrar-caso',
+        'radicar-solicitud-seguimiento-radicados',
         'gestion-usuarios-importar-censo',
         'gestion-usuarios-conteo-roles',
     ];

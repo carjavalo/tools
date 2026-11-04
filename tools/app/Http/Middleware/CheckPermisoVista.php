@@ -122,13 +122,28 @@ class CheckPermisoVista
                 return $next($request);
             }
 
+            // Botón "Seguimiento Radicados": el modal de auditoría de tiempos
+            // por estado. Se rige solo por su sub-vista y hay que asignarla
+            // expresamente al rol. Va antes de la rama de 'desactivadas' por
+            // claridad; los dos segmentos son distintos y no se solapan.
+            if ($sub === 'seguimiento-radicados') {
+                if (! $this->asignada($role->id, 'radicar-solicitud-seguimiento-radicados')) {
+                    return $this->denegar($request, 'ver');
+                }
+
+                return $next($request);
+            }
+
             // Botón "Ver desactivadas" (Historial) y el botón Activar de cada
             // fila de su modal. Se rigen solo por su sub-vista, que hay que
             // asignar expresamente: "ver" para consultar la grilla (GET) y
             // "editar" para devolver una radicación al sistema (POST). Como en
             // el resto de la matriz, "ver" es la llave de la otra acción.
             if ($sub === 'desactivadas') {
-                $accion = $request->isMethod('GET') ? 'ver' : 'editar';
+                // isMethodSafe cubre GET y HEAD (la ruta se registra como
+                // GET|HEAD): con isMethod('GET') un HEAD habría caído en
+                // 'editar' y se le habría negado a quien solo tiene "ver".
+                $accion = $request->isMethodSafe() ? 'ver' : 'editar';
 
                 if (! $this->asignadaCon($role->id, 'radicar-solicitud-desactivadas', $accion)) {
                     return $this->denegar($request, $accion);

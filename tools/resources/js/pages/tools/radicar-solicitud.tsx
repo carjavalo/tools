@@ -42,6 +42,7 @@ import {
     FilePlus2,
     FileSpreadsheet,
     FileText,
+    History,
     Hospital,
     ListChecks,
     ListFilter,
@@ -210,6 +211,36 @@ interface DesactivadaRow {
     motivo: string;
 }
 
+/**
+ * Fila del modal "Seguimiento Radicados": un tramo de la vida de una
+ * radicación en un estado. Las filas cerradas corresponden a un cambio de
+ * Estado Actual; la fila con enCurso=true es el tiempo que la radicación lleva
+ * en el estado en que está ahora (no existe cuando ese estado cierra el
+ * proceso: los que empiezan por "Operado" o llevan "fallecido").
+ */
+interface SeguimientoRow {
+    codrad: number;
+    // El consecutivo como se muestra: '15' o '2H' en los hospitalarios.
+    radicado: string;
+    paciente: string;
+    documento: string;
+    especialidad: string;
+    servicio: string;
+    // Estado en el que estuvo durante el tramo.
+    estadoAnterior: string;
+    // Estado al que pasó; '—' en el tramo que sigue abierto.
+    estadoNuevo: string;
+    // 'AAAA-MM-DD HH:mm'. inicio = cuándo entró al estado (al radicar, en el
+    // primer tramo); fechaCambio = cuándo salió (null si sigue en él).
+    inicio: string | null;
+    fechaCambio: string | null;
+    usuario: string;
+    // Texto legible ('3 d 4 h') y los minutos crudos, para ordenar y sumar.
+    duracion: string;
+    duracionMinutos: number | null;
+    enCurso: boolean;
+}
+
 /** Aviso de la búsqueda del Historial cuando el caso está desactivado. */
 interface AvisoDesactivado {
     codrad: number;
@@ -252,6 +283,9 @@ interface PageProps {
     defaultEstadoId: number | null;
     // Tamaño máximo del PDF del paquete, en MB.
     paqueteMaxMb: number;
+    // Tope del motivo de desactivar / activar una radicación (lo valida igual
+    // el servidor; es el largo que la bitácora guarda sin recortar).
+    motivoMaxLargo: number;
     // Servicios activos de la sede activa (campo Servicio Asignado).
     servicios: { codigo: number; nombre: string }[];
     // Quirófanos activos (Gestión Quirófanos QX) para la programación.
@@ -1100,6 +1134,35 @@ const valorOrdenDesactivada = (
     // El consecutivo ordena por número y no como texto ('2H' va antes de '10H').
     col === 'radicado' ? r.codrad : textoOrden(r[col]);
 
+/** Columnas de la grilla "Seguimiento Radicados", con su título. */
+const COLS_SEGUIMIENTO = [
+    ['radicado', 'N° Caso'],
+    ['paciente', 'Paciente'],
+    ['documento', 'Identificación'],
+    ['especialidad', 'Especialidad'],
+    ['servicio', 'Servicio Asignado'],
+    ['estadoAnterior', 'Estado'],
+    ['estadoNuevo', 'Cambió a'],
+    ['inicio', 'Entró al Estado'],
+    ['fechaCambio', 'Fecha y Hora del Cambio'],
+    ['usuario', 'Usuario que Cambió'],
+    ['duracion', 'Tiempo en el Estado'],
+] as const;
+
+type ColSeguimiento = (typeof COLS_SEGUIMIENTO)[number][0];
+
+const valorOrdenSeguimiento = (
+    r: SeguimientoRow,
+    col: ColSeguimiento,
+): ValorOrden =>
+    col === 'radicado'
+        ? r.codrad
+        : // El tiempo ordena por minutos, no por el texto: '2 h' no va después
+          // de '10 d' por orden alfabético.
+          col === 'duracion'
+          ? r.duracionMinutos
+          : textoOrden(r[col]);
+
 /**
  * Columnas de la grilla de INFORMES / CONSULTAS, en el orden en que se
  * muestran: clave para ordenar y título del encabezado.
@@ -1945,6 +2008,7 @@ export default function RadicarSolicitud({
     estadosFiltro,
     defaultEstadoId,
     paqueteMaxMb,
+    motivoMaxLargo,
     servicios,
     quirofanos,
     today,
@@ -2121,6 +2185,21 @@ export default function RadicarSolicitud({
     const [activarMotivo, setActivarMotivo] = useState('');
     const [activarError, setActivarError] = useState<string | null>(null);
     const [activando, setActivando] = useState(false);
+    // Modal "Seguimiento Radicados": auditoría de cuánto tiempo pasa cada
+    // radicación en cada estado. Se abre desde las seis pestañas.
+    const [tiemposOpen, setTiemposOpen] = useState(false);
+    const [tiemposRows, setTiemposRows] = useState<SeguimientoRow[]>([]);
+    const [tiemposLoading, setTiemposLoading] = useState(false);
+    const [tiemposError, setTiemposError] = useState<string | null>(null);
+    const [tiemposTruncado, setTiemposTruncado] = useState(false);
+    const [tiemposFiltro, setTiemposFiltro] = useState('');
+    const [tiemposDesde, setTiemposDesde] = useState('');
+    const [tiemposHasta, setTiemposHasta] = useState('');
+    // Solo los tramos abiertos: las radicaciones que ahora mismo llevan tiempo
+    // esperando en un estado, que es lo que la auditoría persigue.
+    const [tiemposSoloEnCurso, setTiemposSoloEnCurso] = useState(false);
+    const [tiemposOrden, setTiemposOrden] =
+        useState<Orden<ColSeguimiento>>(null);
     // Caso que se buscó en el Historial y resultó estar desactivado: se avisa
     // con su motivo en vez de responder que no existe.
     const [histDesactivado, setHistDesactivado] =
@@ -4407,6 +4486,12 @@ export default function RadicarSolicitud({
                     setDesactRows([]);
                 }
             })
+            .catch(() =>
+                // Sin esto, una caída de red dejaba el diálogo abierto sin
+                // mensaje: el spinner paraba y el usuario no sabía si la
+                // radicación quedó desactivada o no.
+                setBorrarError('Ocurrió un error al desactivar la radicación.'),
+            )
             .finally(() => setBorrando(false));
     };
 
@@ -4492,16 +4577,141 @@ export default function RadicarSolicitud({
                     );
                     // La grilla del Historial lo recupera.
                     router.reload({ only: ['casosLista'] });
-                    // Si era el que se estaba consultando, el aviso ya no vale.
+                    // Si era el que se estaba consultando, el aviso ya no
+                    // vale; y el mensaje verde de "quedó desactivado" que
+                    // pudiera quedar del botón Borrar caso, tampoco.
                     setHistDesactivado((aviso) =>
                         aviso?.codrad === fila.codrad ? null : aviso,
                     );
+                    setHistOk(null);
                 }
             })
             .catch(() =>
                 setActivarError('Ocurrió un error al activar la radicación.'),
             )
             .finally(() => setActivando(false));
+    };
+
+    /**
+     * Modal "Seguimiento Radicados": trae los tramos de estado de las
+     * radicaciones. El período filtra por la fecha en que se radicó el caso
+     * —no por la del cambio— para que cada radicación llegue con su cadena
+     * completa y los tiempos salgan bien.
+     */
+    const abrirSeguimientoRadicados = (desde = '', hasta = '') => {
+        setTiemposOpen(true);
+        setTiemposRows([]);
+        setTiemposError(null);
+        setTiemposTruncado(false);
+        setTiemposFiltro('');
+        setTiemposSoloEnCurso(false);
+        setTiemposOrden(null);
+        setTiemposDesde(desde);
+        setTiemposHasta(hasta);
+        cargarSeguimientoRadicados(desde, hasta);
+    };
+
+    const cargarSeguimientoRadicados = (desde: string, hasta: string) => {
+        const params = new URLSearchParams();
+        if (desde !== '') params.set('desde', desde);
+        if (hasta !== '') params.set('hasta', hasta);
+        const query = params.toString();
+
+        setTiemposLoading(true);
+        setTiemposError(null);
+        fetch(
+            `/tools/radicar-solicitud/seguimiento-radicados${query ? `?${query}` : ''}`,
+            { headers: { Accept: 'application/json' } },
+        )
+            .then(async (r) => {
+                if (!r.ok) {
+                    setTiemposError(await mensajeDeError(r));
+                    return null;
+                }
+                return r.json();
+            })
+            .then((d) => {
+                if (d === null) return;
+                if (Array.isArray(d.rows)) {
+                    setTiemposRows(d.rows as SeguimientoRow[]);
+                    setTiemposTruncado(d.truncado === true);
+                } else {
+                    setTiemposError(
+                        'No fue posible cargar el seguimiento de los radicados.',
+                    );
+                }
+            })
+            .catch(() =>
+                setTiemposError(
+                    'Ocurrió un error al cargar el seguimiento de los radicados.',
+                ),
+            )
+            .finally(() => setTiemposLoading(false));
+    };
+
+    // Filtro de texto y "solo en curso". El período no se filtra aquí: lo
+    // aplica el servidor, porque recorta las radicaciones completas.
+    const tiemposFiltradas = useMemo(() => {
+        const q = tiemposFiltro.trim().toLowerCase();
+        if (q === '' && !tiemposSoloEnCurso) return tiemposRows;
+
+        return tiemposRows.filter((r) => {
+            if (tiemposSoloEnCurso && !r.enCurso) return false;
+            return (
+                q === '' ||
+                [
+                    r.radicado,
+                    r.paciente,
+                    r.documento,
+                    r.especialidad,
+                    r.servicio,
+                    r.estadoAnterior,
+                    r.estadoNuevo,
+                    r.usuario,
+                ].some((v) => v.toLowerCase().includes(q))
+            );
+        });
+    }, [tiemposRows, tiemposFiltro, tiemposSoloEnCurso]);
+
+    const tiemposOrdenados = useMemo(
+        () =>
+            ordenarFilas(tiemposFiltradas, tiemposOrden, valorOrdenSeguimiento),
+        [tiemposFiltradas, tiemposOrden],
+    );
+
+    const hayFiltroTiempos = tiemposFiltro.trim() !== '' || tiemposSoloEnCurso;
+
+    // Radicaciones distintas en lo que muestra la grilla: el conteo de filas
+    // son tramos, no casos, y la diferencia importa al leer la auditoría.
+    const tiemposCasos = useMemo(
+        () => new Set(tiemposFiltradas.map((r) => r.codrad)).size,
+        [tiemposFiltradas],
+    );
+
+    // Descarga en Excel lo que muestra la grilla (ya filtrado y ordenado).
+    const exportarSeguimientoExcel = async () => {
+        if (tiemposOrdenados.length === 0) return;
+
+        const XLSX = await import('xlsx');
+
+        const filas = tiemposOrdenados.map((r) => ({
+            ...Object.fromEntries(
+                COLS_SEGUIMIENTO.map(([col, titulo]) => [titulo, r[col] ?? '']),
+            ),
+            // Los minutos crudos van aparte: en Excel se suman y se filtran,
+            // cosa que '3 d 4 h' no permite.
+            'Minutos en el Estado': r.duracionMinutos ?? '',
+            'Sigue en el Estado': r.enCurso ? 'Sí' : 'No',
+        }));
+
+        const hoja = XLSX.utils.json_to_sheet(filas);
+        hoja['!cols'] = anchosExcel(filas, 45);
+
+        const libro = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(libro, hoja, 'Seguimiento');
+
+        const hoy = new Date().toISOString().slice(0, 10);
+        XLSX.writeFile(libro, `seguimiento-radicados-${hoy}.xlsx`);
     };
 
     // Filtro de texto y período por la fecha de la desactivación.
@@ -4988,6 +5198,34 @@ export default function RadicarSolicitud({
     const puedeBorrarCaso =
         esSuperAdmin ||
         permisosUsuario['radicar-solicitud-borrar-caso']?.ver === true;
+
+    // Botón "Seguimiento Radicados": el mismo permiso manda en las seis
+    // pestañas donde aparece. Hay que asignarlo expresamente al rol.
+    const puedeVerSeguimientoRadicados =
+        esSuperAdmin ||
+        permisosUsuario['radicar-solicitud-seguimiento-radicados']?.ver ===
+            true;
+
+    /**
+     * El botón "Seguimiento Radicados" es el mismo en las seis pestañas donde
+     * aparece (Nueva Radicación, Radicado Hospitalario, Historial, Informes,
+     * Consultas y Consulta General), así que se arma una sola vez: cada sitio
+     * solo le pasa las clases que necesita para acomodarse a su barra.
+     * Devuelve null cuando el rol no tiene el botón asignado.
+     */
+    const botonSeguimientoRadicados = (className = '') =>
+        puedeVerSeguimientoRadicados ? (
+            <Button
+                type="button"
+                variant="outline"
+                onClick={() => abrirSeguimientoRadicados()}
+                title="Auditoría del tiempo que pasa cada radicación en cada estado"
+                className={`gap-2 text-[#2d3e83] dark:text-white ${className}`}
+            >
+                <History className="size-4" />
+                Seguimiento Radicados
+            </Button>
+        ) : null;
 
     // Botón "Ver desactivadas" y el botón Activar de cada fila de su modal.
     // Son las dos acciones de una misma sub-vista, que hay que asignar
@@ -6276,29 +6514,42 @@ export default function RadicarSolicitud({
                                         </Field>
                                     </div>
 
-                                    {/* Botón guardar (requiere permiso de crear) */}
-                                    {accionesRadicar.crear ? (
-                                        <Button
-                                            type="submit"
-                                            disabled={form.processing}
-                                            className="h-12 w-full gap-2 text-base font-semibold text-white hover:opacity-95"
-                                            style={{
-                                                backgroundColor: '#0f766e',
-                                            }}
-                                        >
-                                            {form.processing ? (
-                                                <LoaderCircle className="size-5 animate-spin" />
+                                    {/* Botón guardar (requiere permiso de
+                                        crear) y, al lado, Seguimiento
+                                        Radicados: en Nueva Radicación y
+                                        Radicado Hospitalario van al pie del
+                                        formulario. Guardar sigue ocupando todo
+                                        el ancho que le quede. */}
+                                    <div className="flex flex-col gap-2 sm:flex-row">
+                                        <div className="flex-1">
+                                            {accionesRadicar.crear ? (
+                                                <Button
+                                                    type="submit"
+                                                    disabled={form.processing}
+                                                    className="h-12 w-full gap-2 text-base font-semibold text-white hover:opacity-95"
+                                                    style={{
+                                                        backgroundColor:
+                                                            '#0f766e',
+                                                    }}
+                                                >
+                                                    {form.processing ? (
+                                                        <LoaderCircle className="size-5 animate-spin" />
+                                                    ) : (
+                                                        <Save className="size-5" />
+                                                    )}
+                                                    Guardar y Registrar Caso
+                                                </Button>
                                             ) : (
-                                                <Save className="size-5" />
+                                                <p className="rounded-lg border bg-muted/40 px-4 py-3 text-center text-sm text-muted-foreground">
+                                                    Tu rol no tiene permiso para
+                                                    registrar casos.
+                                                </p>
                                             )}
-                                            Guardar y Registrar Caso
-                                        </Button>
-                                    ) : (
-                                        <p className="rounded-lg border bg-muted/40 px-4 py-3 text-center text-sm text-muted-foreground">
-                                            Tu rol no tiene permiso para
-                                            registrar casos.
-                                        </p>
-                                    )}
+                                        </div>
+                                        {botonSeguimientoRadicados(
+                                            'h-12 sm:w-auto',
+                                        )}
+                                    </div>
                                 </form>
                             </div>
                         )}
@@ -6909,6 +7160,8 @@ export default function RadicarSolicitud({
                                             Rad sin Paquetes
                                         </Button>
                                     )}
+                                    {/* Historial: va al lado de Rad sin Paquetes. */}
+                                    {botonSeguimientoRadicados()}
                                 </div>
 
                                 {histError && (
@@ -8859,6 +9112,10 @@ export default function RadicarSolicitud({
                                     )}
                                     Exportar a Excel
                                 </Button>
+                                {/* Informes, Consultas y Consulta General
+                                    comparten esta barra: va al lado de
+                                    Exportar a Excel. */}
+                                {botonSeguimientoRadicados('mt-4 ml-2')}
                             </form>
 
                             {infTruncado && (
@@ -9799,7 +10056,7 @@ export default function RadicarSolicitud({
                         <Textarea
                             value={borrarMotivo}
                             onChange={(e) => setBorrarMotivo(e.target.value)}
-                            maxLength={1000}
+                            maxLength={motivoMaxLargo}
                             rows={3}
                             placeholder="Explica por qué se desactiva esta radicación…"
                             autoFocus
@@ -10107,7 +10364,7 @@ export default function RadicarSolicitud({
                         <Textarea
                             value={activarMotivo}
                             onChange={(e) => setActivarMotivo(e.target.value)}
-                            maxLength={1000}
+                            maxLength={motivoMaxLargo}
                             rows={3}
                             placeholder="Si quieres, explica por qué se reactiva…"
                         />
@@ -10144,6 +10401,245 @@ export default function RadicarSolicitud({
                                 <LoaderCircle className="size-4 animate-spin" />
                             )}
                             Activar
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* Modal "Seguimiento Radicados": auditoría del tiempo que pasa
+                cada radicación en cada estado, cambio por cambio. */}
+            <Dialog open={tiemposOpen} onOpenChange={setTiemposOpen}>
+                <DialogContent className="max-h-[90vh] overflow-hidden sm:max-w-7xl">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <History className="size-5 text-[#2d3e83] dark:text-white" />
+                            Seguimiento Radicados
+                        </DialogTitle>
+                        <DialogDescription>
+                            Cada cambio de Estado Actual, uno a uno: de qué
+                            estado venía la radicación, a cuál pasó, cuándo,
+                            quién lo hizo y cuánto tiempo estuvo en el estado
+                            anterior. El primer tramo se cuenta desde que se
+                            radicó el caso. Las filas marcadas{' '}
+                            <span className="font-medium">en curso</span> son el
+                            tiempo que la radicación lleva esperando en el
+                            estado en que está ahora. El conteo se detiene
+                            cuando el estado empieza por «Operado» o lleva la
+                            palabra «fallecido»: ahí termina el proceso y la
+                            radicación deja de auditarse.
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    <div className="flex flex-col gap-2 lg:flex-row lg:items-end">
+                        <div className="relative flex-1">
+                            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                            <Input
+                                value={tiemposFiltro}
+                                onChange={(e) =>
+                                    setTiemposFiltro(e.target.value)
+                                }
+                                placeholder="Filtrar por N° caso, documento, paciente, especialidad, servicio, estado o usuario…"
+                                className="pl-9"
+                            />
+                        </div>
+                        <Field label="Radicados desde" className="lg:w-44">
+                            <Input
+                                type="date"
+                                value={tiemposDesde}
+                                max={tiemposHasta || undefined}
+                                onChange={(e) =>
+                                    setTiemposDesde(e.target.value)
+                                }
+                            />
+                        </Field>
+                        <Field label="Radicados hasta" className="lg:w-44">
+                            <Input
+                                type="date"
+                                value={tiemposHasta}
+                                min={tiemposDesde || undefined}
+                                onChange={(e) =>
+                                    setTiemposHasta(e.target.value)
+                                }
+                            />
+                        </Field>
+                        {/* El período lo aplica el servidor, porque recorta
+                            radicaciones completas y no filas: por eso no se
+                            recarga en cada tecla. */}
+                        <Button
+                            type="button"
+                            onClick={() =>
+                                cargarSeguimientoRadicados(
+                                    tiemposDesde,
+                                    tiemposHasta,
+                                )
+                            }
+                            disabled={tiemposLoading}
+                            title="Volver a consultar con el período indicado"
+                            className="gap-2 text-white"
+                            style={{ backgroundColor: BRAND }}
+                        >
+                            {tiemposLoading ? (
+                                <LoaderCircle className="size-4 animate-spin" />
+                            ) : (
+                                <Search className="size-4" />
+                            )}
+                            Consultar
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={exportarSeguimientoExcel}
+                            disabled={tiemposOrdenados.length === 0}
+                            title="Descargar en Excel lo que muestra la grilla"
+                            className="gap-2 text-green-700 disabled:opacity-40 dark:text-green-400"
+                        >
+                            <FileSpreadsheet className="size-4" />
+                            Exportar a Excel
+                        </Button>
+                    </div>
+
+                    <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+                        <Checkbox
+                            checked={tiemposSoloEnCurso}
+                            onCheckedChange={(v) =>
+                                setTiemposSoloEnCurso(v === true)
+                            }
+                        />
+                        Ver solo lo que sigue esperando (tramos en curso)
+                    </label>
+
+                    {tiemposError && (
+                        <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+                            {tiemposError}
+                        </div>
+                    )}
+
+                    {tiemposTruncado && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                            Se recortó por volumen: se muestran las radicaciones
+                            más recientes. Acota el período para ver el resto.
+                        </div>
+                    )}
+
+                    <div className="max-h-[55vh] overflow-auto rounded-lg border">
+                        <table className="w-full min-w-[1500px] text-sm">
+                            <thead className="sticky top-0 z-10 bg-muted/80 backdrop-blur">
+                                <tr className="text-left text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+                                    {COLS_SEGUIMIENTO.map(([col, titulo]) => (
+                                        <ThOrdenable
+                                            key={col}
+                                            col={col}
+                                            orden={tiemposOrden}
+                                            onOrdenar={(c) =>
+                                                setTiemposOrden((o) =>
+                                                    siguienteOrden(o, c),
+                                                )
+                                            }
+                                        >
+                                            {titulo}
+                                        </ThOrdenable>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y">
+                                {tiemposLoading && (
+                                    <tr>
+                                        <td
+                                            colSpan={COLS_SEGUIMIENTO.length}
+                                            className="px-3 py-8 text-center text-muted-foreground"
+                                        >
+                                            <LoaderCircle className="mx-auto size-5 animate-spin" />
+                                        </td>
+                                    </tr>
+                                )}
+                                {!tiemposLoading &&
+                                    tiemposOrdenados.length === 0 && (
+                                        <tr>
+                                            <td
+                                                colSpan={
+                                                    COLS_SEGUIMIENTO.length
+                                                }
+                                                className="px-3 py-8 text-center text-muted-foreground"
+                                            >
+                                                {tiemposRows.length === 0
+                                                    ? 'No hay radicaciones que auditar en ese período.'
+                                                    : 'Ningún registro coincide con el filtro.'}
+                                            </td>
+                                        </tr>
+                                    )}
+                                {!tiemposLoading &&
+                                    tiemposOrdenados.map((r, i) => (
+                                        <tr
+                                            key={`${r.codrad}-${r.inicio ?? 'x'}-${r.fechaCambio ?? 'abierto'}-${i}`}
+                                            className={
+                                                r.enCurso
+                                                    ? 'bg-amber-50/60 hover:bg-amber-100/60 dark:bg-amber-950/30 dark:hover:bg-amber-950/50'
+                                                    : 'hover:bg-muted/40'
+                                            }
+                                        >
+                                            <td className="px-3 py-2 font-semibold whitespace-nowrap text-[#2d3e83] dark:text-white">
+                                                #{r.radicado}
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                {r.paciente}
+                                            </td>
+                                            <td className="px-3 py-2 whitespace-nowrap">
+                                                {r.documento}
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                {r.especialidad}
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                {r.servicio}
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                {r.estadoAnterior}
+                                                {r.enCurso && (
+                                                    <span className="ml-2 rounded-full border border-amber-300 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-amber-800 uppercase dark:border-amber-800 dark:text-amber-200">
+                                                        en curso
+                                                    </span>
+                                                )}
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                {r.estadoNuevo}
+                                            </td>
+                                            <td className="px-3 py-2 whitespace-nowrap">
+                                                {r.inicio ?? '—'}
+                                            </td>
+                                            <td className="px-3 py-2 whitespace-nowrap">
+                                                {r.fechaCambio ?? '—'}
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                {r.usuario}
+                                            </td>
+                                            <td
+                                                className={`px-3 py-2 whitespace-nowrap ${r.enCurso ? 'font-semibold text-amber-900 dark:text-amber-200' : 'font-medium'}`}
+                                            >
+                                                {r.duracion}
+                                            </td>
+                                        </tr>
+                                    ))}
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <DialogFooter>
+                        <span className="mr-auto self-center text-xs text-muted-foreground">
+                            {tiemposFiltradas.length}
+                            {hayFiltroTiempos
+                                ? ` de ${tiemposRows.length}`
+                                : ''}{' '}
+                            tramo
+                            {tiemposFiltradas.length === 1 ? '' : 's'} en{' '}
+                            {tiemposCasos} radicaci
+                            {tiemposCasos === 1 ? 'ón' : 'ones'}
+                        </span>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => setTiemposOpen(false)}
+                        >
+                            Cerrar
                         </Button>
                     </DialogFooter>
                 </DialogContent>

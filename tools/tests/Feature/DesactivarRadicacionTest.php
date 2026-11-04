@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\RadicarCasoController;
 use App\Models\EstRadicado;
 use App\Models\Permiso;
 use App\Models\RadicarCaso;
@@ -176,6 +177,43 @@ test('sin el botón Ver desactivadas asignado no se consulta la grilla, y asigna
     $this->actingAs($admin)->getJson(URL_DESACTIVADAS)->assertOk();
 });
 
+test('los dos botones son independientes: tener uno no da el otro', function () {
+    $admin = User::factory()->create();
+
+    // Solo puede desactivar: no lista las bajas ni las reactiva.
+    rolDePruebaConBotones('Solo Borra', [
+        'radicar-solicitud-borrar-caso' => ['ver' => true],
+    ]);
+    $soloBorra = User::factory()->create(['rol' => 'Solo Borra']);
+    $delSoloBorra = RadicarCaso::create(['Ndocumento' => '7811', 'estRad' => '1']);
+    $yaDeBaja = casoDesactivado('7812', $admin);
+
+    $this->actingAs($soloBorra)
+        ->deleteJson("/tools/radicar-solicitud/{$delSoloBorra->codrad}", ['motivo' => 'Radicación repetida'])
+        ->assertOk();
+    $this->actingAs($soloBorra)->getJson(URL_DESACTIVADAS)->assertForbidden();
+    $this->actingAs($soloBorra)
+        ->postJson("/tools/radicar-solicitud/desactivadas/{$yaDeBaja->codrad}/activar")
+        ->assertForbidden();
+
+    // Solo consulta y reactiva: no puede desactivar.
+    rolDePruebaConBotones('Solo Consulta', [
+        'radicar-solicitud-desactivadas' => ['ver' => true, 'editar' => true],
+    ]);
+    $soloConsulta = User::factory()->create(['rol' => 'Solo Consulta']);
+    $intacto = RadicarCaso::create(['Ndocumento' => '7813', 'estRad' => '1']);
+
+    $this->actingAs($soloConsulta)->getJson(URL_DESACTIVADAS)->assertOk();
+    $this->actingAs($soloConsulta)
+        ->postJson("/tools/radicar-solicitud/desactivadas/{$yaDeBaja->codrad}/activar")
+        ->assertOk();
+    $this->actingAs($soloConsulta)
+        ->deleteJson("/tools/radicar-solicitud/{$intacto->codrad}", ['motivo' => 'No debería poder'])
+        ->assertForbidden();
+
+    expect($intacto->refresh()->desactivado_en)->toBeNull();
+});
+
 test('activar exige la acción Editar de la sub-vista, no solo Ver', function () {
     $admin = User::factory()->create();
     $rol = rolDePruebaConBotones('Consultor Bajas', [
@@ -306,18 +344,71 @@ test('no se activa una radicación que ya está activa ni una inexistente', func
         ->assertNotFound();
 });
 
-test('el motivo de la activación no pasa de 1000 caracteres', function () {
+test('el motivo no pasa del largo que la bitácora guarda sin recortar', function () {
     $admin = User::factory()->create();
-    $caso = casoDesactivado('7781', $admin);
+    $tope = RadicarCasoController::MOTIVO_MAX;
+
+    // Las columnas anterior/nuevo de trazabilidad_caso son varchar(500) y
+    // registrarEvento recorta a ese largo. Como al reactivar se limpia
+    // desactivado_motivo, la bitácora es el único rastro que queda: si el
+    // motivo admitiera más, se perdería la cola. Por eso el tope es el mismo.
+    expect($tope)->toBe(500);
+
+    // Desactivar: justo en el tope entra, uno más se rechaza.
+    $largo = RadicarCaso::create(['Ndocumento' => '7781', 'estRad' => '1']);
+    $this->actingAs($admin)
+        ->deleteJson("/tools/radicar-solicitud/{$largo->codrad}", ['motivo' => str_repeat('x', $tope + 1)])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('motivo');
+    expect($largo->refresh()->desactivado_en)->toBeNull();
 
     $this->actingAs($admin)
+        ->deleteJson("/tools/radicar-solicitud/{$largo->codrad}", ['motivo' => str_repeat('x', $tope)])
+        ->assertOk();
+
+    // El motivo cabe completo en la bitácora, sin recortar.
+    expect(TrazabilidadCaso::where('codrad', $largo->codrad)->where('evento', 'desactivacion')->value('nuevo'))
+        ->toBe(str_repeat('x', $tope));
+
+    // Activar: mismo tope.
+    $caso = casoDesactivado('7782', $admin);
+    $this->actingAs($admin)
         ->postJson("/tools/radicar-solicitud/desactivadas/{$caso->codrad}/activar", [
-            'motivo' => str_repeat('x', 1001),
+            'motivo' => str_repeat('x', $tope + 1),
         ])
         ->assertUnprocessable()
         ->assertJsonValidationErrors('motivo');
 
     expect(RadicarCaso::find($caso->codrad))->toBeNull();
+});
+
+test('a otros roles no se les muestra que un Super Admin desactivó la radicación', function () {
+    $admin = User::factory()->create(['name' => 'Admin', 'Apellido1' => 'Total']);
+    rolDePruebaConBotones('Consultor Bajas', [
+        'radicar-solicitud-desactivadas' => ['ver' => true, 'editar' => false],
+    ]);
+    $usuario = User::factory()->create(['rol' => 'Consultor Bajas']);
+    $caso = casoDesactivado('7801', $admin, 'Baja hecha por el Super Admin');
+
+    // Lo que hace un Super Admin es invisible para los demás roles, igual que
+    // en la grilla "Rad sin Paquetes" y en los informes.
+    expect($this->actingAs($usuario)->getJson(URL_DESACTIVADAS)->assertOk()->json('rows.0.desactivadoPor'))
+        ->toBe('—');
+    expect($this->actingAs($admin)->getJson(URL_DESACTIVADAS)->assertOk()->json('rows.0.desactivadoPor'))
+        ->toBe('Admin Total');
+
+    // El aviso de la búsqueda del Historial sigue la misma regla.
+    expect($this->actingAs($usuario)
+        ->getJson('/tools/radicar-solicitud/buscar-caso?q='.$caso->codrad)
+        ->assertOk()->json('desactivado.desactivadoPor'))->toBe('—');
+
+    // Un autor que no es Super Admin sí se nombra.
+    $operador = User::factory()->create(['rol' => 'Operador', 'name' => 'Ana', 'Apellido1' => 'Operadora']);
+    $otro = casoDesactivado('7802', $operador);
+
+    expect($this->actingAs($usuario)
+        ->getJson('/tools/radicar-solicitud/buscar-caso?q='.$otro->codrad)
+        ->assertOk()->json('desactivado.desactivadoPor'))->toBe('Ana Operadora');
 });
 
 test('una consulta de desactivadas sin sesion responde 401 y no una pagina de login', function () {

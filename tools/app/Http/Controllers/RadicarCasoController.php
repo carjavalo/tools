@@ -62,6 +62,15 @@ class RadicarCasoController extends Controller
     public const PAQUETE_MAX_MB = 100;
 
     /**
+     * Tope del motivo con que se desactiva o se vuelve a activar una
+     * radicación. Son los 500 caracteres de las columnas anterior/nuevo de
+     * trazabilidad_caso: la bitácora es el único rastro que sobrevive a una
+     * reactivación (que limpia desactivado_motivo), así que admitir más sería
+     * guardar un motivo que luego se pierde recortado.
+     */
+    public const MOTIVO_MAX = 500;
+
+    /**
      * Tipos de programación (grillas "Ver programados"), según el Estado QX
      * con que se programó: Programados (cirugía), Programado x Hemodinamia,
      * Programado Cirugia Cardio Vascular y Programado x Endoscopia.
@@ -170,6 +179,10 @@ class RadicarCasoController extends Controller
             // Tope del PDF del paquete, para la etiqueta y el aviso previo del
             // formulario (el servidor lo valida igual).
             'paqueteMaxMb' => self::PAQUETE_MAX_MB,
+            // Tope del motivo con que se desactiva o se reactiva una
+            // radicación, para que los dos diálogos lo limiten igual que el
+            // servidor y no se escriba un texto que se va a rechazar.
+            'motivoMaxLargo' => self::MOTIVO_MAX,
             // Servicio Asignado de Nueva Radicación: solo los activos de la
             // sede activa (el modelo filtra por sede, también al Super Admin:
             // la radicación nace en la sede por la que se ingresó).
@@ -1169,8 +1182,14 @@ class RadicarCasoController extends Controller
                 // vista muestra como «1H». Se calcula dentro de la transacción
                 // para no repetir número si entran dos radicaciones a la vez;
                 // es global a las dos sedes, independiente del codrad.
+                //
+                // Cuenta también las desactivadas (withoutGlobalScope('activo')):
+                // una radicación dada de baja conserva su consecutivo y puede
+                // volver desde "Ver desactivadas", así que si no se contara se
+                // reutilizaría su número y al reactivarla habría dos «5H».
                 if ($esHospitalario) {
                     $data['consec_hosp'] = (int) RadicarCaso::withoutGlobalScope('sede')
+                        ->withoutGlobalScope('activo')
                         ->where('ambito', RadicarCaso::HOSPITALARIO)
                         ->lockForUpdate()
                         ->max('consec_hosp') + 1;
@@ -1452,7 +1471,7 @@ class RadicarCasoController extends Controller
             // radicación que alguien dio de baja.
             return response()->json([
                 'found' => false,
-                'desactivado' => $this->resumenDesactivado($q),
+                'desactivado' => $this->resumenDesactivado($request, $q),
             ]);
         }
 
@@ -1469,7 +1488,7 @@ class RadicarCasoController extends Controller
      *
      * @return array<string, mixed>|null
      */
-    private function resumenDesactivado(string $q): ?array
+    private function resumenDesactivado(Request $request, string $q): ?array
     {
         $query = RadicarCaso::withoutGlobalScope('activo')->whereNotNull('desactivado_en');
 
@@ -1486,7 +1505,10 @@ class RadicarCasoController extends Controller
         return [
             'codrad' => $caso->codrad,
             'desactivadoEn' => optional($caso->desactivado_en)->format('Y-m-d H:i'),
-            'desactivadoPor' => $this->nombreUsuario($caso->desactivadoPor) ?? '—',
+            'desactivadoPor' => $this->autorVisible(
+                $caso->desactivadoPor,
+                $request->user()?->isSuperAdmin() ?? false,
+            ),
             'motivo' => trim((string) $caso->desactivado_motivo) ?: '—',
         ];
     }
@@ -2167,12 +2189,16 @@ class RadicarCasoController extends Controller
     {
         abort_unless($this->botonAsignado($request, 'radicar-solicitud-borrar-caso'), 403);
 
+        // El tope son los 500 caracteres que caben en la bitácora (columnas
+        // anterior/nuevo de trazabilidad_caso): al reactivar se limpia
+        // desactivado_motivo y el único rastro que queda es el de la bitácora,
+        // así que un motivo más largo perdería la cola para siempre.
         $data = $request->validate(
-            ['motivo' => ['required', 'string', 'min:5', 'max:1000']],
+            ['motivo' => ['required', 'string', 'min:5', 'max:'.self::MOTIVO_MAX]],
             [
                 'motivo.required' => 'Escribe el motivo por el cual se desactiva la radicación.',
                 'motivo.min' => 'El motivo es muy corto: explica en pocas palabras por qué se desactiva.',
-                'motivo.max' => 'El motivo no puede pasar de 1000 caracteres.',
+                'motivo.max' => 'El motivo no puede pasar de '.self::MOTIVO_MAX.' caracteres.',
             ],
         );
 
@@ -2241,12 +2267,17 @@ class RadicarCasoController extends Controller
             ->get(['Numero_D', 'name', 'Apellido1', 'apellido2', 'tipo_Docu', 'Eps', 'Telefono1', 'telefono2'])
             ->keyBy('Numero_D');
 
+        // 'rol' va en la consulta porque lo que hizo un Super Admin es
+        // invisible para los demás roles, igual que en la grilla "Rad sin
+        // Paquetes" y en los informes.
         $autores = User::whereIn('id', $casos->pluck('desactivado_por')->filter()->unique())
-            ->get(['id', 'name', 'Apellido1', 'apellido2'])
+            ->get(['id', 'name', 'Apellido1', 'apellido2', 'rol'])
             ->keyBy('id');
+        $viewerIsSuperAdmin = $request->user()?->isSuperAdmin() ?? false;
 
-        $filas = $casos->map(function (RadicarCaso $caso) use ($especialidades, $servicios, $estados, $pacientes, $autores) {
+        $filas = $casos->map(function (RadicarCaso $caso) use ($especialidades, $servicios, $estados, $pacientes, $autores, $viewerIsSuperAdmin) {
             $p = $pacientes->get($caso->Ndocumento);
+            $autor = $autores->get($caso->desactivado_por);
 
             return [
                 'codrad' => $caso->codrad,
@@ -2265,10 +2296,12 @@ class RadicarCasoController extends Controller
                     : '—',
                 'especialidad' => $caso->Codesp ? ($especialidades[$caso->Codesp] ?? $caso->Codesp) : '—',
                 'servicio' => $caso->codservicio ? ($servicios[$caso->codservicio] ?? $caso->codservicio) : '—',
-                'estado' => $caso->estRad ? ($estados[(int) $caso->estRad] ?? $caso->estRad) : '—',
+                // Un estado que ya no está en el catálogo va '—', igual que en
+                // la grilla del Historial y en los informes.
+                'estado' => $estados[(int) $caso->estRad] ?? '—',
                 'fechaRadicacion' => optional($caso->created_at)->format('Y-m-d H:i'),
                 'desactivadoEn' => optional($caso->desactivado_en)->format('Y-m-d H:i'),
-                'desactivadoPor' => $this->nombreUsuario($autores->get($caso->desactivado_por)) ?? '—',
+                'desactivadoPor' => $this->autorVisible($autor, $viewerIsSuperAdmin),
                 'motivo' => trim((string) $caso->desactivado_motivo) ?: '—',
             ];
         })->values()->all();
@@ -2299,8 +2332,8 @@ class RadicarCasoController extends Controller
         );
 
         $data = $request->validate(
-            ['motivo' => ['nullable', 'string', 'max:1000']],
-            ['motivo.max' => 'El motivo no puede pasar de 1000 caracteres.'],
+            ['motivo' => ['nullable', 'string', 'max:'.self::MOTIVO_MAX]],
+            ['motivo.max' => 'El motivo no puede pasar de '.self::MOTIVO_MAX.' caracteres.'],
         );
 
         $caso = RadicarCaso::withoutGlobalScope('activo')
@@ -2326,6 +2359,218 @@ class RadicarCasoController extends Controller
             'ok' => true,
             'caso' => $this->casoDetalle($caso->refresh()),
         ]);
+    }
+
+    /**
+     * ¿El nombre de un estado cierra el proceso de la radicación?
+     *
+     * Son los estados que empiezan por "Operado" y los que llevan la palabra
+     * "fallecido": con ellos la radicación ya no está esperando a que un área
+     * la diligencie, así que el tiempo deja de contarse. El tiempo que ya pasó
+     * en los estados anteriores no se toca —ese sí se gastó—, lo que no se
+     * cuenta es el que lleva en el estado final.
+     *
+     * Se compara por nombre y no por id porque el catálogo (Gestión Estado) lo
+     * administran los usuarios: pueden crear "Operado Ambulatorio" u "Operado
+     * QX" cuando quieran y la regla tiene que seguir valiendo. Sin tildes,
+     * mayúsculas ni espacios de sobra, igual que esEstadoProgramado().
+     */
+    private function esEstadoTerminal(?string $nombre): bool
+    {
+        $normalizado = strtolower(trim(\Illuminate\Support\Str::ascii((string) $nombre)));
+
+        if ($normalizado === '') {
+            return false;
+        }
+
+        // 'fallecid' cubre fallecido y fallecida, en cualquier posición.
+        return str_starts_with($normalizado, 'operado')
+            || str_contains($normalizado, 'fallecid');
+    }
+
+    /**
+     * Cuánto duró un tramo, en palabras: "3 d 4 h 12 m". Devuelve '—' cuando
+     * no se puede calcular (una radicación antigua sin fecha de creación).
+     */
+    private function duracionLegible(?int $minutos): string
+    {
+        if ($minutos === null) {
+            return '—';
+        }
+
+        if ($minutos < 1) {
+            return 'menos de 1 m';
+        }
+
+        $dias = intdiv($minutos, 1440);
+        $horas = intdiv($minutos % 1440, 60);
+        $resto = $minutos % 60;
+
+        $partes = [];
+        if ($dias > 0) {
+            $partes[] = $dias.' d';
+        }
+        if ($horas > 0) {
+            $partes[] = $horas.' h';
+        }
+        // Los minutos solo se muestran si aportan algo: en 5 días sobran.
+        if ($resto > 0 && $dias === 0) {
+            $partes[] = $resto.' m';
+        }
+
+        return implode(' ', $partes);
+    }
+
+    /**
+     * Modal "Seguimiento Radicados": auditoría de cuánto tiempo pasa cada
+     * radicación en cada estado.
+     *
+     * Devuelve una fila por cada cambio de Estado Actual, con la fecha y hora
+     * del cambio, quién lo hizo, de qué estado venía, a cuál pasó y cuánto
+     * tiempo estuvo en el anterior. El primer tramo se cuenta desde que se
+     * radicó el caso.
+     *
+     * Las radicaciones que siguen en su estado llevan además una fila "en
+     * curso" con el tiempo acumulado hasta ahora: son justamente las que la
+     * auditoría busca (las que llevan días esperando a que un área las
+     * diligencie). Esa fila no sale cuando el estado actual cierra el proceso
+     * (ver esEstadoTerminal).
+     *
+     * No lee ninguna tabla nueva: los cambios de estado ya quedaban en la
+     * bitácora del caso (trazabilidad_caso, campo estRad) desde que existe.
+     * Los alcances globales del modelo se encargan de la sede y de dejar fuera
+     * las radicaciones desactivadas.
+     */
+    public function seguimientoRadicados(Request $request): JsonResponse
+    {
+        abort_unless($this->botonAsignado($request, 'radicar-solicitud-seguimiento-radicados'), 403);
+        $this->ampliarLimites();
+
+        $filtros = $request->validate(
+            [
+                'desde' => ['nullable', 'date_format:Y-m-d'],
+                'hasta' => ['nullable', 'date_format:Y-m-d'],
+            ],
+            [
+                'desde.date_format' => 'La fecha inicial debe venir como AAAA-MM-DD.',
+                'hasta.date_format' => 'La fecha final debe venir como AAAA-MM-DD.',
+            ],
+        );
+
+        // El período filtra por la fecha en que se radicó el caso, no por la
+        // del cambio: así cada radicación llega con su cadena de cambios
+        // completa y los tiempos salen bien. Recortar por cambio partiría la
+        // cadena y el primer tramo quedaría sin principio.
+        $casos = RadicarCaso::query()
+            ->when(
+                $filtros['desde'] ?? null,
+                fn ($q, $d) => $q->whereDate('created_at', '>=', $d)
+            )
+            ->when(
+                $filtros['hasta'] ?? null,
+                fn ($q, $d) => $q->whereDate('created_at', '<=', $d)
+            )
+            ->orderByDesc('codrad')
+            // Una más que el tope, solo para saber si hay más y avisarlo.
+            ->limit(self::TOPE_CASOS_INFORME + 1)
+            ->get(['codrad', 'ambito', 'consec_hosp', 'Ndocumento', 'Codesp', 'codservicio', 'estRad', 'created_at']);
+
+        $truncado = $casos->count() > self::TOPE_CASOS_INFORME;
+        $casos = $casos->take(self::TOPE_CASOS_INFORME);
+
+        if ($casos->isEmpty()) {
+            return response()->json(['rows' => [], 'truncado' => false]);
+        }
+
+        $codrads = $casos->pluck('codrad');
+
+        $cambios = TrazabilidadCaso::query()
+            ->with('user:id,name,Apellido1,apellido2,rol')
+            ->whereIn('codrad', $codrads)
+            ->where('campo', 'estRad')
+            ->orderBy('codrad')
+            ->orderBy('id')
+            ->get(['id', 'codrad', 'user_id', 'anterior', 'nuevo', 'created_at'])
+            ->groupBy('codrad');
+
+        $especialidades = Especialidad::pluck('Nombre', 'espcodser');
+        $servicios = Serasignado::withoutGlobalScope('sede')->pluck('nombre', 'codigo');
+        $estados = EstRadicado::pluck('Nombre', 'id');
+
+        $pacientes = User::whereIn('Numero_D', $casos->pluck('Ndocumento')->filter()->unique())
+            ->get(['Numero_D', 'name', 'Apellido1', 'apellido2', 'tipo_Docu'])
+            ->keyBy('Numero_D');
+
+        $viewerIsSuperAdmin = $request->user()?->isSuperAdmin() ?? false;
+        $ahora = now();
+        $filas = [];
+
+        foreach ($casos as $caso) {
+            $p = $pacientes->get($caso->Ndocumento);
+            $datosCaso = [
+                'codrad' => $caso->codrad,
+                'radicado' => $caso->ambito === RadicarCaso::HOSPITALARIO && $caso->consec_hosp
+                    ? $caso->consec_hosp.'H'
+                    : (string) $caso->codrad,
+                'paciente' => $this->nombreUsuario($p) ?? '—',
+                'documento' => $caso->Ndocumento ?? '—',
+                'especialidad' => $caso->Codesp ? ($especialidades[$caso->Codesp] ?? $caso->Codesp) : '—',
+                'servicio' => $caso->codservicio ? ($servicios[$caso->codservicio] ?? $caso->codservicio) : '—',
+            ];
+
+            // Principio del primer tramo: cuando se radicó el caso. Las
+            // radicaciones antiguas sin created_at dejan ese tramo sin medir.
+            $inicioTramo = $caso->created_at;
+            // Un estRad que ya no está en el catálogo (lo borraron de Gestión
+            // Estado) se muestra como '—', igual que en la grilla del
+            // Historial y en los informes, y no como el número crudo. Al no
+            // tener nombre tampoco cuenta como estado final, así que el tramo
+            // sigue contando: es lo correcto, porque el proceso no terminó.
+            $estadoActual = $estados[(int) $caso->estRad] ?? null;
+            $delCaso = $cambios->get($caso->codrad) ?? collect();
+
+            foreach ($delCaso as $cambio) {
+                $minutos = $inicioTramo
+                    ? max(0, (int) $inicioTramo->diffInMinutes($cambio->created_at, absolute: true))
+                    : null;
+
+                $filas[] = [
+                    ...$datosCaso,
+                    'estadoAnterior' => trim((string) $cambio->anterior) ?: '—',
+                    'estadoNuevo' => trim((string) $cambio->nuevo) ?: '—',
+                    'inicio' => optional($inicioTramo)->format('Y-m-d H:i'),
+                    'fechaCambio' => optional($cambio->created_at)->format('Y-m-d H:i'),
+                    'usuario' => $this->autorVisible($cambio->user, $viewerIsSuperAdmin),
+                    'duracion' => $this->duracionLegible($minutos),
+                    'duracionMinutos' => $minutos,
+                    'enCurso' => false,
+                ];
+
+                $inicioTramo = $cambio->created_at;
+            }
+
+            // Tramo abierto: lo que lleva en el estado en que está ahora. No
+            // se cuenta si ese estado ya cierra el proceso.
+            if (! $this->esEstadoTerminal($estadoActual)) {
+                $minutos = $inicioTramo
+                    ? max(0, (int) $inicioTramo->diffInMinutes($ahora, absolute: true))
+                    : null;
+
+                $filas[] = [
+                    ...$datosCaso,
+                    'estadoAnterior' => $estadoActual ?: '—',
+                    'estadoNuevo' => '—',
+                    'inicio' => optional($inicioTramo)->format('Y-m-d H:i'),
+                    'fechaCambio' => null,
+                    'usuario' => '—',
+                    'duracion' => $this->duracionLegible($minutos),
+                    'duracionMinutos' => $minutos,
+                    'enCurso' => true,
+                ];
+            }
+        }
+
+        return response()->json(['rows' => $filas, 'truncado' => $truncado]);
     }
 
     /**
@@ -3049,6 +3294,22 @@ class RadicarCasoController extends Controller
         };
 
         return $nombre !== null && $nombre !== '' ? (string) $nombre : $plano;
+    }
+
+    /**
+     * Nombre del autor de una acción tal como lo puede ver quien consulta.
+     *
+     * Lo que hizo un Super Admin es invisible para los demás roles —la misma
+     * regla que aplican la grilla "Rad sin Paquetes", los informes y las
+     * consultas—, así que para ellos va '—'.
+     */
+    private function autorVisible(?User $autor, bool $viewerIsSuperAdmin): string
+    {
+        if (! $autor || (! $viewerIsSuperAdmin && $autor->rol === User::SUPER_ADMIN)) {
+            return '—';
+        }
+
+        return $this->nombreUsuario($autor) ?? '—';
     }
 
     /**

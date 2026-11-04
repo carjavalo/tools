@@ -166,6 +166,41 @@ test('una radicacion de la otra sede no se alcanza por su url', function () {
         ->assertOk();
 });
 
+test('el modal de desactivadas y el boton Activar tampoco cruzan de sede', function () {
+    // Son las dos únicas consultas que quitan el alcance global 'activo', así
+    // que son las que más fácil se llevarían por delante el de sede.
+    $admin = User::factory()->create();
+    $deCartago = casoEnSede(Sede::CARTAGO, ['Ndocumento' => '8301']);
+    $deCali = casoEnSede(Sede::CALI, ['Ndocumento' => '8302']);
+
+    foreach ([$deCartago, $deCali] as $caso) {
+        $caso->desactivar('Baja de prueba', $admin->id);
+    }
+
+    // Desde Cali solo se ve la baja de Cali.
+    $filas = $this->actingAs($admin)->withSession(['sede' => Sede::CALI])
+        ->getJson('/tools/radicar-solicitud/desactivadas')
+        ->assertOk()->json('rows');
+
+    expect(collect($filas)->pluck('codrad')->all())->toBe([$deCali->codrad]);
+
+    // Y no se reactiva la de la otra sede, ni por su URL.
+    $this->actingAs($admin)->withSession(['sede' => Sede::CALI])
+        ->postJson("/tools/radicar-solicitud/desactivadas/{$deCartago->codrad}/activar")
+        ->assertNotFound();
+
+    expect(RadicarCaso::withoutGlobalScope('sede')->withoutGlobalScope('activo')
+        ->find($deCartago->codrad)->desactivado_en)->not->toBeNull();
+
+    // Desde Cartago sí.
+    $this->actingAs($admin)->withSession(['sede' => Sede::CARTAGO])
+        ->postJson("/tools/radicar-solicitud/desactivadas/{$deCartago->codrad}/activar")
+        ->assertOk();
+
+    expect(RadicarCaso::withoutGlobalScope('sede')->find($deCartago->codrad)->desactivado_en)
+        ->toBeNull();
+});
+
 test('ver programados y sus botones solo alcanzan la sede activa', function () {
     $admin = User::factory()->create();
     $progCali = ProgramacionCaso::create(['codrad' => casoEnSede(Sede::CALI)->codrad]);
@@ -532,6 +567,47 @@ test('Radicado Hospitalario numera con H y no exige servicio, fechas ni procedim
         ->assertSessionHas('success', fn (string $m) => str_contains($m, 'Caso N° 2H'));
 
     expect((int) RadicarCaso::withoutGlobalScope('sede')->where('Ndocumento', '7502')->value('consec_hosp'))->toBe(2);
+});
+
+test('el consecutivo hospitalario no se reutiliza al desactivar la última', function () {
+    $admin = User::factory()->create();
+    $hospitalaria = fn (string $doc) => collect(payloadRadicacion($doc, Sede::CALI))
+        ->except(['codservicio', 'fecAutorizacion', 'fechavenautorizacion', 'procedimientos'])
+        ->merge(['pestana' => 'hospitalario'])
+        ->all();
+    $radicar = fn (string $doc) => $this->actingAs($admin)->withSession(['sede' => Sede::CALI])
+        ->post('/tools/radicar-solicitud', $hospitalaria($doc));
+    $consecutivoDe = fn (string $doc) => (int) RadicarCaso::withoutGlobalScope('sede')
+        ->withoutGlobalScope('activo')->where('Ndocumento', $doc)->value('consec_hosp');
+
+    $radicar('7601')->assertSessionHas('success', fn (string $m) => str_contains($m, 'Caso N° 1H'));
+    $radicar('7602')->assertSessionHas('success', fn (string $m) => str_contains($m, 'Caso N° 2H'));
+
+    $segunda = RadicarCaso::withoutGlobalScope('sede')->where('Ndocumento', '7602')->firstOrFail();
+
+    // Se desactiva justo la del consecutivo más alto.
+    $this->actingAs($admin)->withSession(['sede' => Sede::CALI])
+        ->deleteJson("/tools/radicar-solicitud/{$segunda->codrad}", ['motivo' => 'Radicada por equivocación'])
+        ->assertOk();
+
+    // La siguiente NO reutiliza el 2H: una radicación desactivada conserva su
+    // consecutivo y puede volver desde "Ver desactivadas", así que el cálculo
+    // del máximo tiene que seguir contándola.
+    $radicar('7603')->assertSessionHas('success', fn (string $m) => str_contains($m, 'Caso N° 3H'));
+    expect($consecutivoDe('7603'))->toBe(3);
+
+    // Al reactivarla no quedan dos radicaciones activas con el mismo «2H».
+    $this->actingAs($admin)->withSession(['sede' => Sede::CALI])
+        ->postJson("/tools/radicar-solicitud/desactivadas/{$segunda->codrad}/activar")
+        ->assertOk();
+
+    $consecutivos = RadicarCaso::withoutGlobalScope('sede')
+        ->where('ambito', RadicarCaso::HOSPITALARIO)
+        ->orderBy('consec_hosp')->pluck('consec_hosp')
+        ->map(fn ($c) => (int) $c)->all();
+
+    expect($consecutivos)->toBe([1, 2, 3])
+        ->and($consecutivos)->toBe(array_values(array_unique($consecutivos)));
 });
 
 test('Radicado Hospitalario asigna el servicio CONTRATACION cuando existe en la sede', function () {
