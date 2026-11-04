@@ -998,9 +998,16 @@ type Orden<C extends string> = { col: C; dir: 'asc' | 'desc' } | null;
 /** Valor de una celda para ordenar. null = vacío, siempre al final. */
 type ValorOrden = string | number | null;
 
-/** Texto para ordenar: '' y '—' cuentan como vacío. */
+/**
+ * Texto para ordenar: '' y '—' cuentan como vacío.
+ *
+ * El String() no es decorativo: si una columna llegara del servidor con un
+ * número donde se espera texto, un .trim() directo lanzaría y, como no hay
+ * límite de error en la página, la vista entera quedaría en blanco. Ordenar
+ * una grilla no debe poder tumbar la pantalla.
+ */
 const textoOrden = (v: string | null | undefined): ValorOrden => {
-    const t = (v ?? '').trim();
+    const t = String(v ?? '').trim();
     return t === '' || t === '—' ? null : t;
 };
 
@@ -4619,6 +4626,9 @@ export default function RadicarSolicitud({
 
         setTiemposLoading(true);
         setTiemposError(null);
+        // Si la reconsulta falla, el aviso de recorte del período anterior ya
+        // no vale: se limpia antes de pedir, no al recibir.
+        setTiemposTruncado(false);
         fetch(
             `/tools/radicar-solicitud/seguimiento-radicados${query ? `?${query}` : ''}`,
             { headers: { Accept: 'application/json' } },
@@ -4668,7 +4678,13 @@ export default function RadicarSolicitud({
                     r.estadoAnterior,
                     r.estadoNuevo,
                     r.usuario,
-                ].some((v) => v.toLowerCase().includes(q))
+                    // String() por lo mismo que en textoOrden: filtrar no debe
+                    // poder dejar la vista en blanco.
+                ].some((v) =>
+                    String(v ?? '')
+                        .toLowerCase()
+                        .includes(q),
+                )
             );
         });
     }, [tiemposRows, tiemposFiltro, tiemposSoloEnCurso]);
@@ -4738,7 +4754,11 @@ export default function RadicarSolicitud({
                     r.estado,
                     r.desactivadoPor,
                     r.motivo,
-                ].some((v) => v.toLowerCase().includes(q))
+                ].some((v) =>
+                    String(v ?? '')
+                        .toLowerCase()
+                        .includes(q),
+                )
             );
         });
     }, [desactRows, desactFiltro, desactDesde, desactHasta]);
@@ -10426,7 +10446,9 @@ export default function RadicarSolicitud({
                             estado en que está ahora. El conteo se detiene
                             cuando el estado empieza por «Operado» o lleva la
                             palabra «fallecido»: ahí termina el proceso y la
-                            radicación deja de auditarse.
+                            radicación deja de auditarse. Los cambios hechos por
+                            un Super Admin no se listan: son movimientos
+                            administrativos, no la gestión de un área.
                         </DialogDescription>
                     </DialogHeader>
 
@@ -10489,7 +10511,12 @@ export default function RadicarSolicitud({
                             type="button"
                             variant="outline"
                             onClick={exportarSeguimientoExcel}
-                            disabled={tiemposOrdenados.length === 0}
+                            // Durante una reconsulta la grilla todavía muestra
+                            // el período anterior: exportar ahí descargaría un
+                            // Excel que no corresponde a lo que se pidió.
+                            disabled={
+                                tiemposLoading || tiemposOrdenados.length === 0
+                            }
                             title="Descargar en Excel lo que muestra la grilla"
                             className="gap-2 text-green-700 disabled:opacity-40 dark:text-green-400"
                         >

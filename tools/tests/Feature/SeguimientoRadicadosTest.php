@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\RadicarCasoController;
 use App\Models\EstRadicado;
 use App\Models\Permiso;
 use App\Models\RadicarCaso;
@@ -8,6 +9,7 @@ use App\Models\TrazabilidadCaso;
 use App\Models\User;
 use App\Support\Sede;
 use Illuminate\Support\Carbon;
+use Inertia\Testing\AssertableInertia as Assert;
 
 // Botón "Seguimiento Radicados": auditoría del tiempo que pasa cada radicación
 // en cada estado. No lee ninguna tabla nueva: reconstruye los tramos con los
@@ -139,6 +141,32 @@ test('el seguimiento del Gestor de Permisos se guarda y habilita el botón', fun
         ->assertOk();
 });
 
+test('la vista recibe el permiso con la misma clave que lee el botón', function () {
+    // El botón de las seis pestañas se muestra leyendo
+    // auth.permisos['radicar-solicitud-seguimiento-radicados'].ver en el TSX.
+    // Si esa clave se desalineara del catálogo, el botón desaparecería de
+    // todas sin que ninguna prueba de endpoint fallara.
+    rolConSeguimiento('Auditor Tiempos');
+    $usuario = User::factory()->create(['rol' => 'Auditor Tiempos']);
+
+    $this->actingAs($usuario)
+        ->get('/tools/radicar-solicitud')
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('auth.permisos.radicar-solicitud-seguimiento-radicados.ver', true)
+        );
+
+    // Un rol sin la sub-vista no recibe la fila, así que el botón no se pinta.
+    rolConSeguimiento('Sin Tiempos', conBoton: false);
+
+    $this->actingAs(User::factory()->create(['rol' => 'Sin Tiempos']))
+        ->get('/tools/radicar-solicitud')
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->missing('auth.permisos.radicar-solicitud-seguimiento-radicados')
+        );
+});
+
 test('cada cambio de estado trae de dónde venía, a dónde fue, quién y cuánto duró', function () {
     Carbon::setTestNow('2026-03-10 09:00:00');
 
@@ -218,6 +246,9 @@ test('el conteo se detiene en los estados que empiezan por Operado o llevan fall
 
     $admin = User::factory()->create();
 
+    // Los cambios los hace un Operador: los del Super Admin no se listan.
+    $operador = User::factory()->create(['rol' => 'Operador']);
+
     // Tres estados finales y uno que no lo es, para contrastar.
     $operado = EstRadicado::create(['Nombre' => 'Operado Ambulatorio', 'Estado' => true]);
     $operadoQx = EstRadicado::create(['Nombre' => 'OPERADO QX', 'Estado' => true]);
@@ -230,13 +261,13 @@ test('el conteo se detiene en los estados que empiezan por Operado o llevan fall
         casoRadicadoEn('9123', $fallecido->id, '2026-03-01 08:00:00'),
     ];
     foreach ($terminados as $i => $caso) {
-        cambioDeEstado($caso, $admin, 'Programado', $caso->estRad === (string) $fallecido->id
+        cambioDeEstado($caso, $operador, 'Programado', $caso->estRad === (string) $fallecido->id
             ? 'Paciente Fallecido'
             : 'Operado', '2026-03-02 08:00:00');
     }
 
     $enCurso = casoRadicadoEn('9124', $programado->id, '2026-03-01 08:00:00');
-    cambioDeEstado($enCurso, $admin, 'Recibido', 'Programado', '2026-03-02 08:00:00');
+    cambioDeEstado($enCurso, $operador, 'Recibido', 'Programado', '2026-03-02 08:00:00');
 
     $rows = collect($this->actingAs($admin)->getJson(URL_SEGUIMIENTO)->assertOk()->json('rows'));
 
@@ -256,6 +287,131 @@ test('el conteo se detiene en los estados que empiezan por Operado o llevan fall
         ->and($abiertas->first()['duracionMinutos'])->toBe(11580);
 
     Carbon::setTestNow();
+});
+
+test('sacar una radicación de un estado final no vuelve a contabilizar tiempo', function () {
+    Carbon::setTestNow('2026-03-10 09:00:00');
+
+    $admin = User::factory()->create();
+    // Los cambios los hace un Operador: los del Super Admin no se listan.
+    $operador = User::factory()->create(['rol' => 'Operador']);
+    $facturado = EstRadicado::create(['Nombre' => 'Facturado', 'Estado' => true]);
+    $caso = casoRadicadoEn('9181', $facturado->id, '2026-03-01 08:00:00');
+
+    // Se operó el 2 y alguien lo movió a Facturado el 9: esos 7 días en
+    // "Operado" no son espera de ningún área, el proceso ya había terminado.
+    cambioDeEstado($caso, $operador, 'Programado', 'Operado Ambulatorio', '2026-03-02 08:00:00');
+    cambioDeEstado($caso, $operador, 'Operado Ambulatorio', 'Facturado', '2026-03-09 08:00:00');
+
+    $rows = collect($this->actingAs($admin)->getJson(URL_SEGUIMIENTO)->assertOk()->json('rows'));
+
+    // La espera previa a operarse sí se midió: fue real.
+    $hastaOperado = $rows->firstWhere('estadoNuevo', 'Operado Ambulatorio');
+    expect($hastaOperado['duracionMinutos'])->toBe(1440);
+
+    // El tramo que ARRANCA en el estado final se ve, pero sin tiempo: el
+    // cambio existió y hay que poder auditarlo, pero no infla los promedios.
+    $desdeOperado = $rows->firstWhere('estadoAnterior', 'Operado Ambulatorio');
+    expect($desdeOperado)->not->toBeNull()
+        ->and($desdeOperado['duracionMinutos'])->toBeNull()
+        ->and($desdeOperado['duracion'])->toBe('—');
+
+    // Y como ya no está en un estado final, el tramo abierto vuelve a contar
+    // desde el último cambio (no desde que se operó).
+    $abierto = $rows->firstWhere('enCurso', true);
+    expect($abierto['estadoAnterior'])->toBe('Facturado')
+        ->and($abierto['duracionMinutos'])->toBe(1500);
+
+    Carbon::setTestNow();
+});
+
+test('la regla de cierre no se dispara con un estado que solo contiene Operado', function () {
+    Carbon::setTestNow('2026-03-03 08:00:00');
+
+    $admin = User::factory()->create();
+
+    // "No Operado" y "Reoperado" llevan la palabra pero no empiezan por ella:
+    // el proceso no terminó, así que el tiempo tiene que seguir contando.
+    $noOperado = EstRadicado::create(['Nombre' => 'No Operado', 'Estado' => true]);
+    $reoperado = EstRadicado::create(['Nombre' => 'Reoperado', 'Estado' => true]);
+    // Con tildes, mayúsculas raras y espacios al principio sí se cierra.
+    $conEspacios = EstRadicado::create(['Nombre' => '  OPERADO Cardiovascular', 'Estado' => true]);
+    $fallecida = EstRadicado::create(['Nombre' => 'Paciente falleciDA en casa', 'Estado' => true]);
+
+    $sigueContando = [
+        casoRadicadoEn('9191', $noOperado->id, '2026-03-01 08:00:00'),
+        casoRadicadoEn('9192', $reoperado->id, '2026-03-01 08:00:00'),
+    ];
+    $cerrados = [
+        casoRadicadoEn('9193', $conEspacios->id, '2026-03-01 08:00:00'),
+        casoRadicadoEn('9194', $fallecida->id, '2026-03-01 08:00:00'),
+    ];
+
+    $rows = collect($this->actingAs($admin)->getJson(URL_SEGUIMIENTO)->assertOk()->json('rows'));
+
+    foreach ($sigueContando as $caso) {
+        expect($rows->where('codrad', $caso->codrad)->where('enCurso', true))
+            ->toHaveCount(1);
+    }
+
+    foreach ($cerrados as $caso) {
+        expect($rows->where('codrad', $caso->codrad))->toHaveCount(0);
+    }
+
+    Carbon::setTestNow();
+});
+
+test('el tiempo se lee en palabras en todas sus formas', function () {
+    $metodo = new ReflectionMethod(RadicarCasoController::class, 'duracionLegible');
+    $controlador = app(RadicarCasoController::class);
+    $texto = fn (?int $m) => $metodo->invoke($controlador, $m);
+
+    // Es el texto que de verdad lee el auditor: ninguna forma puede salir
+    // vacía ni perder la unidad.
+    expect($texto(null))->toBe('—')
+        ->and($texto(0))->toBe('menos de 1 m')
+        ->and($texto(1))->toBe('1 m')
+        ->and($texto(45))->toBe('45 m')
+        ->and($texto(59))->toBe('59 m')
+        ->and($texto(60))->toBe('1 h')
+        ->and($texto(90))->toBe('1 h 30 m')
+        ->and($texto(1439))->toBe('23 h 59 m')
+        ->and($texto(1440))->toBe('1 d')
+        // Pasado el día los minutos se omiten a propósito: en varios días no
+        // aportan y alargan la columna.
+        ->and($texto(1441))->toBe('1 d')
+        ->and($texto(1500))->toBe('1 d 1 h')
+        ->and($texto(2880))->toBe('2 d')
+        ->and($texto(10000))->toBe('6 d 22 h');
+
+    // Ninguna sale vacía, que es lo que haría ilegible la auditoría.
+    foreach ([0, 1, 59, 60, 61, 1439, 1440, 1441, 1500, 2880, 10000, 100000] as $m) {
+        expect(trim($texto($m)))->not->toBe('');
+    }
+});
+
+test('el servicio y el estado nunca llegan como número a la vista', function () {
+    $admin = User::factory()->create();
+    $recibido = EstRadicado::create(['Nombre' => 'Recibido', 'Estado' => true]);
+
+    // Servicio que se usó y luego se borró de Gestión Servicios: el código es
+    // un entero, así que devolverlo crudo mandaría un número donde la vista
+    // espera texto y la rompería al filtrar o al ordenar.
+    $caso = RadicarCaso::create([
+        'Ndocumento' => '9201',
+        'estRad' => (string) $recibido->id,
+        'codservicio' => 99999,
+    ]);
+
+    $fila = collect($this->actingAs($admin)->getJson(URL_SEGUIMIENTO)->assertOk()->json('rows'))
+        ->firstWhere('codrad', $caso->codrad);
+
+    expect($fila['servicio'])->toBe('—')
+        ->and($fila['servicio'])->toBeString()
+        ->and($fila['estadoAnterior'])->toBeString()
+        ->and($fila['especialidad'])->toBeString()
+        ->and($fila['documento'])->toBeString()
+        ->and($fila['paciente'])->toBeString();
 });
 
 test('un estado que ya no está en el catálogo sale como guion y sigue contando', function () {
@@ -312,21 +468,100 @@ test('el seguimiento no cruza de sede', function () {
     expect($codrads)->toBe([$deCali->codrad]);
 });
 
-test('a otros roles no se les muestra que un Super Admin cambió el estado', function () {
+test('los cambios de un Super Admin no se listan, para ningún rol', function () {
+    Carbon::setTestNow('2026-03-05 08:00:00');
+
     $admin = User::factory()->create(['name' => 'Admin', 'Apellido1' => 'Total']);
     rolConSeguimiento('Auditor Tiempos');
     $usuario = User::factory()->create(['rol' => 'Auditor Tiempos']);
+    $operador = User::factory()->create(['rol' => 'Operador', 'name' => 'Ana', 'Apellido1' => 'Gestora', 'apellido2' => null]);
+    $programado = EstRadicado::create(['Nombre' => 'Programado', 'Estado' => true]);
+
+    $caso = casoRadicadoEn('9151', $programado->id, '2026-03-01 08:00:00');
+    cambioDeEstado($caso, $operador, 'Recibido', 'Cotizado para Autorizacion', '2026-03-02 08:00:00');
+    // El Super Admin lo movió el 3: es un movimiento administrativo.
+    cambioDeEstado($caso, $admin, 'Cotizado para Autorizacion', 'Entregado a Programacion', '2026-03-03 08:00:00');
+    cambioDeEstado($caso, $operador, 'Entregado a Programacion', 'Programado', '2026-03-04 08:00:00');
+
+    $filas = fn (User $quien) => collect($this->actingAs($quien)
+        ->getJson(URL_SEGUIMIENTO)->assertOk()->json('rows'));
+
+    // La regla vale para todos, también para otro Super Admin: la grilla es
+    // la misma para cualquier rol.
+    foreach ([$usuario, $admin] as $quien) {
+        $suyas = $filas($quien);
+
+        // Ninguna fila lleva el nombre del Super Admin ni su cambio.
+        $usuarios = $suyas->pluck('usuario')->unique()->values()->all();
+        expect($usuarios)->not->toContain('Admin Total')
+            ->and($usuarios)->toContain('Ana Gestora')
+            ->and($suyas->where('estadoNuevo', 'Entregado a Programacion'))->toHaveCount(0);
+
+        $cerradas = $suyas->where('enCurso', false)->values();
+        expect($cerradas)->toHaveCount(2);
+
+        // Primer tramo: Recibido, desde que se radicó hasta el cambio del
+        // operador. Un día.
+        expect($cerradas[0]['estadoAnterior'])->toBe('Recibido')
+            ->and($cerradas[0]['duracionMinutos'])->toBe(1440);
+
+        // El tramo del operador arranca donde lo dejó el Super Admin (el 3), no
+        // donde estaba antes (el 2): su fecha se conserva como frontera. Si no,
+        // este tramo diría 2 días en vez de 1 y el informe mentiría.
+        expect($cerradas[1]['estadoAnterior'])->toBe('Entregado a Programacion')
+            ->and($cerradas[1]['inicio'])->toBe('2026-03-03 08:00')
+            ->and($cerradas[1]['duracionMinutos'])->toBe(1440);
+    }
+
+    Carbon::setTestNow();
+});
+
+test('una radicación movida solo por el Super Admin queda sin cambios que mostrar', function () {
+    Carbon::setTestNow('2026-03-04 08:00:00');
+
+    $admin = User::factory()->create();
+    $entregado = EstRadicado::create(['Nombre' => 'Entregado a Programacion', 'Estado' => true]);
+    $caso = casoRadicadoEn('9161', $entregado->id, '2026-03-01 08:00:00');
+    cambioDeEstado($caso, $admin, 'Recibido', 'Entregado a Programacion', '2026-03-02 08:00:00');
+
+    $rows = collect($this->actingAs($admin)->getJson(URL_SEGUIMIENTO)->assertOk()->json('rows'));
+
+    // Solo queda el tramo abierto, contado desde el cambio del Super Admin: el
+    // tiempo que lleva esperando sí es gestión de un área y se audita.
+    expect($rows)->toHaveCount(1);
+    expect($rows[0]['enCurso'])->toBeTrue()
+        ->and($rows[0]['estadoAnterior'])->toBe('Entregado a Programacion')
+        ->and($rows[0]['inicio'])->toBe('2026-03-02 08:00')
+        ->and($rows[0]['duracionMinutos'])->toBe(2880);
+
+    Carbon::setTestNow();
+});
+
+test('un cambio sin autor no se confunde con uno del Super Admin', function () {
+    $admin = User::factory()->create();
     $recibido = EstRadicado::create(['Nombre' => 'Recibido', 'Estado' => true]);
+    $caso = casoRadicadoEn('9171', $recibido->id, '2026-03-01 08:00:00');
 
-    $caso = casoRadicadoEn('9151', $recibido->id, '2026-03-01 08:00:00');
-    cambioDeEstado($caso, $admin, 'Cotizado para Autorizacion', 'Recibido', '2026-03-02 08:00:00');
+    // Radicaciones anteriores a la bitácora de usuarios: no se sabe quién las
+    // movió, y no saberlo no es lo mismo que haberlo hecho un Super Admin.
+    $traza = TrazabilidadCaso::create([
+        'codrad' => $caso->codrad,
+        'user_id' => null,
+        'evento' => 'seguimiento',
+        'campo' => 'estRad',
+        'etiqueta' => 'Estado Actual',
+        'anterior' => 'Cotizado para Autorizacion',
+        'nuevo' => 'Recibido',
+    ]);
+    $traza->created_at = '2026-03-02 08:00:00';
+    $traza->save();
 
-    $cerrada = fn (User $quien) => collect($this->actingAs($quien)
-        ->getJson(URL_SEGUIMIENTO)->assertOk()->json('rows'))
-        ->firstWhere('enCurso', false);
+    $cerradas = collect($this->actingAs($admin)->getJson(URL_SEGUIMIENTO)->assertOk()->json('rows'))
+        ->where('enCurso', false)->values();
 
-    expect($cerrada($usuario)['usuario'])->toBe('—')
-        ->and($cerrada($admin)['usuario'])->toBe('Admin Total');
+    expect($cerradas)->toHaveCount(1)
+        ->and($cerradas[0]['usuario'])->toBe('—')
+        ->and($cerradas[0]['estadoAnterior'])->toBe('Cotizado para Autorizacion');
 });
 
 test('el período filtra por la fecha en que se radicó, y una fecha mal formada se rechaza', function () {

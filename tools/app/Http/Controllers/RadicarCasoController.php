@@ -2295,7 +2295,9 @@ class RadicarCasoController extends Controller
                     ? (trim(implode(' / ', array_filter([$p->Telefono1, $p->telefono2]))) ?: '—')
                     : '—',
                 'especialidad' => $caso->Codesp ? ($especialidades[$caso->Codesp] ?? $caso->Codesp) : '—',
-                'servicio' => $caso->codservicio ? ($servicios[$caso->codservicio] ?? $caso->codservicio) : '—',
+                // '—' y no el código crudo, que es un entero: la vista espera
+                // texto en esta columna y la filtra y la ordena como tal.
+                'servicio' => $caso->codservicio ? ($servicios[$caso->codservicio] ?? '—') : '—',
                 // Un estado que ya no está en el catálogo va '—', igual que en
                 // la grilla del Historial y en los informes.
                 'estado' => $estados[(int) $caso->estRad] ?? '—',
@@ -2436,6 +2438,11 @@ class RadicarCasoController extends Controller
      * diligencie). Esa fila no sale cuando el estado actual cierra el proceso
      * (ver esEstadoTerminal).
      *
+     * Los cambios hechos por un Super Admin no aparecen, para ningún rol: son
+     * movimientos administrativos y no la gestión de un área, así que contarlos
+     * distorsionaría el tiempo que se le atribuye a cada una. Su fecha sí se
+     * usa como frontera entre tramos (ver el detalle dentro del bucle).
+     *
      * No lee ninguna tabla nueva: los cambios de estado ya quedaban en la
      * bitácora del caso (trazabilidad_caso, campo estRad) desde que existe.
      * Los alcances globales del modelo se encargan de la sede y de dejar fuera
@@ -2501,7 +2508,9 @@ class RadicarCasoController extends Controller
             ->get(['Numero_D', 'name', 'Apellido1', 'apellido2', 'tipo_Docu'])
             ->keyBy('Numero_D');
 
-        $viewerIsSuperAdmin = $request->user()?->isSuperAdmin() ?? false;
+        // Aquí no hace falta saber si quien consulta es Super Admin: los
+        // cambios que hizo un Super Admin no se muestran a nadie, así que la
+        // grilla es la misma para todos los roles.
         $ahora = now();
         $filas = [];
 
@@ -2515,7 +2524,10 @@ class RadicarCasoController extends Controller
                 'paciente' => $this->nombreUsuario($p) ?? '—',
                 'documento' => $caso->Ndocumento ?? '—',
                 'especialidad' => $caso->Codesp ? ($especialidades[$caso->Codesp] ?? $caso->Codesp) : '—',
-                'servicio' => $caso->codservicio ? ($servicios[$caso->codservicio] ?? $caso->codservicio) : '—',
+                // '—' y no el código crudo cuando el servicio ya no está en el
+                // catálogo: codservicio es un entero, así que devolverlo
+                // mandaría un número donde la vista espera texto.
+                'servicio' => $caso->codservicio ? ($servicios[$caso->codservicio] ?? '—') : '—',
             ];
 
             // Principio del primer tramo: cuando se radicó el caso. Las
@@ -2530,7 +2542,37 @@ class RadicarCasoController extends Controller
             $delCaso = $cambios->get($caso->codrad) ?? collect();
 
             foreach ($delCaso as $cambio) {
-                $minutos = $inicioTramo
+                // Lo que movió un Super Admin no se evidencia en este informe:
+                // su cambio no sale como fila, para nadie, ni siquiera para
+                // otro Super Admin. Son movimientos administrativos y no la
+                // gestión de un área, así que auditarlos distorsionaría el
+                // tiempo que se le atribuye a cada una.
+                //
+                // Su fecha sí se conserva como frontera del tramo: marca
+                // cuándo acabó el estado anterior y cuándo empezó el
+                // siguiente. Si se descartara también como frontera, el
+                // tiempo de su tramo se sumaría al tramo siguiente y el
+                // informe diría que la radicación estuvo en ese estado más
+                // tiempo del que de verdad estuvo.
+                //
+                // Un cambio sin autor (user_id nulo, o el usuario ya borrado)
+                // no es atribuible a un Super Admin: ese sí se muestra.
+                if ($cambio->user && $cambio->user->rol === User::SUPER_ADMIN) {
+                    $inicioTramo = $cambio->created_at;
+
+                    continue;
+                }
+
+                // Un tramo que EMPIEZA en un estado que cierra el proceso no
+                // se mide: ahí el radicado dejó de auditarse. La fila se
+                // muestra igual —el cambio existió y hay que poder verlo—,
+                // pero sin tiempo, para que no infle los promedios si alguien
+                // saca la radicación de "Operado" o "fallecido" más adelante.
+                // El tramo que TERMINA en un estado final sí se mide: esa
+                // espera fue real.
+                $terminal = $this->esEstadoTerminal($cambio->anterior);
+
+                $minutos = ! $terminal && $inicioTramo
                     ? max(0, (int) $inicioTramo->diffInMinutes($cambio->created_at, absolute: true))
                     : null;
 
@@ -2540,7 +2582,9 @@ class RadicarCasoController extends Controller
                     'estadoNuevo' => trim((string) $cambio->nuevo) ?: '—',
                     'inicio' => optional($inicioTramo)->format('Y-m-d H:i'),
                     'fechaCambio' => optional($cambio->created_at)->format('Y-m-d H:i'),
-                    'usuario' => $this->autorVisible($cambio->user, $viewerIsSuperAdmin),
+                    // Aquí ya no puede haber un Super Admin: su cambio se
+                    // descartó arriba.
+                    'usuario' => $this->nombreUsuario($cambio->user) ?? '—',
                     'duracion' => $this->duracionLegible($minutos),
                     'duracionMinutos' => $minutos,
                     'enCurso' => false,
