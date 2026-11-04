@@ -1273,13 +1273,12 @@ class RadicarCasoController extends Controller
             ],
             // Paquete: si no se sube uno nuevo, se conserva el que ya tenía.
             'paquete' => $this->reglasPaquete(),
+            // Entrega al Servicio (fentregapro) y Fecha Recibido Serv
+            // (fecreci) no se modifican desde aquí: son fechas de
+            // trazabilidad que quedan como se registraron al radicar y en
+            // Aplicar Modificaciones. No se validan ni se guardan, así que
+            // lo que llegue en la petición se ignora.
             // Año de 4 dígitos, igual que al radicar (ver store()).
-            'fentregapro' => ['required', 'date', 'date_format:Y-m-d'],
-            // Fecha Recibido Serv NO se exige aquí: la diligencia el servicio
-            // desde Aplicar Modificaciones, no quien edita la radicación.
-            // Exigirla dejaba sin poder guardar (ni subir el PDF) cualquier
-            // caso que el servicio todavía no hubiera recibido.
-            'fecreci' => ['nullable', 'date', 'date_format:Y-m-d'],
             'fecAutorizacion' => ['required', 'date', 'date_format:Y-m-d'],
             'fechavenautorizacion' => ['required', 'date', 'date_format:Y-m-d'],
             // OB TFX es de solo-anexar: llega únicamente el texto nuevo.
@@ -1300,8 +1299,6 @@ class RadicarCasoController extends Controller
             'codMed' => 'médico',
             'estRad' => 'estado actual',
             'valor_copago' => 'valor del copago',
-            'fentregapro' => 'entrega al servicio',
-            'fecreci' => 'fecha recibido serv',
             'fecAutorizacion' => 'fecha autorización',
             'fechavenautorizacion' => 'fecha vencimiento autorización',
         ]);

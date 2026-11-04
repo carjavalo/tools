@@ -106,19 +106,22 @@ test('super admin sees all estados regardless of role assignments', function () 
 test('a caso can be radicado', function () {
     $user = User::factory()->create();
     $recibido = EstRadicado::create(['Nombre' => 'Recibido', 'Estado' => true]);
+    $cups = Cups::create(['Nombre' => 'Procedimiento', 'Estado' => true]);
+    User::factory()->create(['rol' => 'paciente', 'Numero_D' => '1234567890']);
 
-    $this->actingAs($user)->post('/tools/radicar-solicitud', [
-        'Ndocumento' => '1234567890',
-        'estRad' => (string) $recibido->id,
-        'fecreci' => '2026-06-23',
-        'ObservacionTFX' => 'Observación de prueba',
-    ])->assertRedirect(route('tools.radicar-solicitud'));
+    $this->actingAs($user)
+        ->from('/tools/radicar-solicitud')
+        ->post('/tools/radicar-solicitud', [...radicacionCompleta($user, $recibido, $cups), ...[
+            'Ndocumento' => '1234567890',
+            'fecreci' => '2026-06-23',
+        ]])
+        ->assertRedirect(route('tools.radicar-solicitud'));
 
-    $this->assertDatabaseHas('RadicarCaso', [
-        'Ndocumento' => '1234567890',
-        'estRad' => (string) $recibido->id,
-        'ObservacionTFX' => 'Observación de prueba',
-    ]);
+    $caso = RadicarCaso::where('Ndocumento', '1234567890')->firstOrFail();
+
+    expect($caso->estRad)->toBe((string) $recibido->id)
+        // OB TFX se guarda firmada con quién la escribió y cuándo.
+        ->and($caso->ObservacionTFX)->toStartWith('Observación de prueba');
 });
 
 test('radicar requires the document number', function () {
@@ -133,13 +136,18 @@ test('radicar requires the document number', function () {
 test('a caso saves its procedimientos into cuvsAnezados', function () {
     $user = User::factory()->create();
     $cups = Cups::create(['Nombre' => 'Procedimiento Uno', 'Estado' => true]);
+    $recibido = EstRadicado::create(['Nombre' => 'Recibido', 'Estado' => true]);
+    User::factory()->create(['rol' => 'paciente', 'Numero_D' => '555']);
 
-    $this->actingAs($user)->post('/tools/radicar-solicitud', [
-        'Ndocumento' => '555',
-        'procedimientos' => [
-            ['cusv_id' => $cups->id, 'N_Autorizacion' => 'AUT-001'],
-        ],
-    ])->assertRedirect(route('tools.radicar-solicitud'));
+    $this->actingAs($user)
+        ->from('/tools/radicar-solicitud')
+        ->post('/tools/radicar-solicitud', [...radicacionCompleta($user, $recibido, $cups), ...[
+            'Ndocumento' => '555',
+            'procedimientos' => [
+                ['cusv_id' => $cups->id, 'N_Autorizacion' => 'AUT-001'],
+            ],
+        ]])
+        ->assertRedirect(route('tools.radicar-solicitud'));
 
     $caso = RadicarCaso::where('Ndocumento', '555')->firstOrFail();
 
@@ -460,10 +468,9 @@ test('cambiar el estado desde Modificar Radicado deja registro con el antes y el
 
     $this->actingAs($admin)->putJson("/tools/radicar-solicitud/{$caso->codrad}", [
         'codservicio' => servicioDePrueba(),
+        'Codesp' => especialidadDePrueba(),
         'codMed' => (string) $admin->id,
         'estRad' => (string) $autorizado->id,
-        'fentregapro' => '2026-07-30',
-        'fecreci' => '2026-07-29',
         'fecAutorizacion' => '2026-07-28',
         'fechavenautorizacion' => '2026-08-28',
         'procedimientos' => [['cusv_id' => $cups->id, 'N_Autorizacion' => 'A1']],
@@ -782,12 +789,11 @@ test('el copago se guarda con su valor y queda en la bitacora', function () {
 
     $this->actingAs($admin)->putJson("/tools/radicar-solicitud/{$caso->codrad}", [
         'codservicio' => servicioDePrueba(),
+        'Codesp' => especialidadDePrueba(),
         'codMed' => (string) $admin->id,
         'estRad' => '1',
         'copago' => true,
         'valor_copago' => 85000.50,
-        'fentregapro' => '2026-07-31',
-        'fecreci' => '2026-07-30',
         'fecAutorizacion' => '2026-07-29',
         'fechavenautorizacion' => '2026-08-29',
         'procedimientos' => [['cusv_id' => $cups->id, 'N_Autorizacion' => 'A1']],
@@ -814,11 +820,10 @@ test('marcar copago sin valor es rechazado', function () {
     $this->actingAs($admin)
         ->putJson("/tools/radicar-solicitud/{$caso->codrad}", [
             'codservicio' => servicioDePrueba(),
+            'Codesp' => especialidadDePrueba(),
             'codMed' => (string) $admin->id,
             'estRad' => '1',
             'copago' => true,
-            'fentregapro' => '2026-07-31',
-            'fecreci' => '2026-07-30',
             'fecAutorizacion' => '2026-07-29',
             'fechavenautorizacion' => '2026-08-29',
             'procedimientos' => [['cusv_id' => $cups->id, 'N_Autorizacion' => 'A1']],
@@ -852,10 +857,10 @@ test('modificar un radicado con un año de mas de 4 digitos se rechaza', functio
     $this->actingAs($admin)
         ->putJson("/tools/radicar-solicitud/{$caso->codrad}", [
             'codservicio' => servicioDePrueba(),
+            'Codesp' => especialidadDePrueba(),
             'codMed' => (string) $admin->id,
             'estRad' => '1',
             'copago' => false,
-            'fentregapro' => '2026-07-31',
             'fecAutorizacion' => '2026-07-29',
             'fechavenautorizacion' => '20226-08-29',
             'procedimientos' => [['cusv_id' => $cups->id, 'N_Autorizacion' => 'A1']],
@@ -880,13 +885,12 @@ test('desmarcar el copago borra el valor guardado', function () {
 
     $this->actingAs($admin)->putJson("/tools/radicar-solicitud/{$caso->codrad}", [
         'codservicio' => servicioDePrueba(),
+        'Codesp' => especialidadDePrueba(),
         'codMed' => (string) $admin->id,
         'estRad' => '1',
         'copago' => false,
         // Aunque llegue un valor, sin copago no debe conservarse.
         'valor_copago' => 50000,
-        'fentregapro' => '2026-07-31',
-        'fecreci' => '2026-07-30',
         'fecAutorizacion' => '2026-07-29',
         'fechavenautorizacion' => '2026-08-29',
         'procedimientos' => [['cusv_id' => $cups->id, 'N_Autorizacion' => 'A1']],
@@ -931,11 +935,10 @@ test('el paquete se sube, se reemplaza y borra el archivo anterior', function ()
 
     $base = [
         'codservicio' => servicioDePrueba(),
+        'Codesp' => especialidadDePrueba(),
         'codMed' => (string) $admin->id,
         'estRad' => '1',
         'copago' => false,
-        'fentregapro' => '2026-07-31',
-        'fecreci' => '2026-07-30',
         'fecAutorizacion' => '2026-07-29',
         'fechavenautorizacion' => '2026-08-29',
         'procedimientos' => [['cusv_id' => $cups->id, 'N_Autorizacion' => 'A1']],
@@ -1068,11 +1071,10 @@ test('el paquete se guarda con el radicado y el documento del paciente en el nom
 
     $this->actingAs($admin)->put("/tools/radicar-solicitud/{$caso->codrad}", [
         'codservicio' => servicioDePrueba(),
+        'Codesp' => especialidadDePrueba(),
         'codMed' => (string) $admin->id,
         'estRad' => '1',
         'copago' => false,
-        'fentregapro' => '2026-07-31',
-        'fecreci' => '2026-07-30',
         'fecAutorizacion' => '2026-07-29',
         'fechavenautorizacion' => '2026-08-29',
         'procedimientos' => [['cusv_id' => $cups->id, 'N_Autorizacion' => 'A1']],
@@ -1084,25 +1086,32 @@ test('el paquete se guarda con el radicado y el documento del paciente en el nom
     expect(basename($caso->refresh()->paquete))
         ->toMatch('/^rad-'.$caso->codrad.'_doc-1088223344_\d{8}-\d{6}-[a-z0-9]{4}\.pdf$/');
 });
-test('modificar el radicado y subir el PDF no exige la Fecha Recibido Serv', function () {
-    // Esa fecha la diligencia el servicio desde Aplicar Modificaciones. Si el
-    // servicio todavía no ha recibido el caso, el modal Modificar Radicado
-    // abre con el campo vacío: exigirlo dejaba sin poder guardar el radicado
-    // ni adjuntar el PDF.
+test('modificar el radicado y subir el PDF no exige ni toca las fechas de trazabilidad', function () {
+    // Entrega al Servicio y Fecha Recibido Serv salieron del modal Modificar
+    // Radicado: son fechas de trazabilidad que diligencian la radicación y el
+    // servicio. El modal ya no las manda, y si llegaran se ignoran: aquí van
+    // con valores distintos a los guardados y el caso conserva los suyos.
     Storage::fake('public');
     $admin = User::factory()->create();
     $cups = Cups::create(['Nombre' => 'Proc', 'Estado' => true]);
-    $caso = RadicarCaso::create(['Ndocumento' => '9701', 'estRad' => '1']);
+    Especialidad::create(['espcodser' => 'EF1', 'Nombre' => 'Cirugía', 'Estado' => true]);
+    $caso = RadicarCaso::create([
+        'Ndocumento' => '9701',
+        'estRad' => '1',
+        'fentregapro' => '2026-08-20',
+        'fecreci' => '2026-08-21',
+    ]);
 
     $this->actingAs($admin)
         ->put("/tools/radicar-solicitud/{$caso->codrad}", [
             'codservicio' => servicioDePrueba(),
+            'Codesp' => 'EF1',
             'codMed' => (string) $admin->id,
             'estRad' => '1',
             'copago' => false,
+            // Van con basura a propósito: el endpoint no las valida ni las
+            // guarda. Antes 'fecreci' vacía borraba la fecha del caso.
             'fentregapro' => '2026-08-25',
-            // Va vacía, tal como la manda el formulario cuando nadie la ha
-            // diligenciado todavía.
             'fecreci' => '',
             'fecAutorizacion' => '2026-08-19',
             'fechavenautorizacion' => '2026-11-17',
@@ -1112,8 +1121,66 @@ test('modificar el radicado y subir el PDF no exige la Fecha Recibido Serv', fun
         ->assertOk();
 
     $caso->refresh();
-    expect($caso->fecreci)->toBeNull()
+    expect($caso->fentregapro->format('Y-m-d'))->toBe('2026-08-20')
+        ->and($caso->fecreci->format('Y-m-d'))->toBe('2026-08-21')
         ->and($caso->paquete)->not->toBeNull();
+});
+
+test('Modificar Radicado ignora la Entrega al Servicio y la Fecha Recibido Serv', function () {
+    // Las dos salieron del modal porque no se pueden modificar: la Entrega al
+    // Servicio queda fijada al radicar y la Fecha Recibido Serv la diligencia
+    // el servicio en Aplicar Modificaciones. El endpoint ya no las valida ni
+    // las guarda: ni las exige si faltan, ni las toca si llegan.
+    $admin = User::factory()->create();
+    $cups = Cups::create(['Nombre' => 'Proc', 'Estado' => true]);
+    Especialidad::create(['espcodser' => 'EF2', 'Nombre' => 'Cirugía', 'Estado' => true]);
+    $caso = RadicarCaso::create([
+        'Ndocumento' => '9702',
+        'estRad' => '1',
+        'fentregapro' => '2026-09-10',
+        'fecreci' => '2026-09-12',
+    ]);
+
+    $payload = [
+        'codservicio' => servicioDePrueba(),
+        'Codesp' => 'EF2',
+        'codMed' => (string) $admin->id,
+        'estRad' => '1',
+        'copago' => false,
+        'fecAutorizacion' => '2026-09-14',
+        'fechavenautorizacion' => '2026-12-14',
+        'ObservacionTFX' => 'Observación nueva',
+        'procedimientos' => [['cusv_id' => $cups->id, 'N_Autorizacion' => 'A1']],
+    ];
+
+    // Sin mandarlas: el guardado pasa, no se vuelven obligatorias.
+    $this->actingAs($admin)
+        ->putJson("/tools/radicar-solicitud/{$caso->codrad}", $payload)
+        ->assertOk();
+
+    // Mandándolas: se descartan, el caso conserva las suyas.
+    $this->actingAs($admin)
+        ->putJson("/tools/radicar-solicitud/{$caso->codrad}", [
+            ...$payload,
+            'fentregapro' => '2026-01-01',
+            'fecreci' => '2026-01-02',
+        ])
+        ->assertOk()
+        ->assertJsonPath('caso.entregaProg', '2026-09-10')
+        ->assertJsonPath('caso.fecreci', '2026-09-12');
+
+    $caso->refresh();
+    // Las fechas intactas, pero el resto del radicado sí se guardó: lo que se
+    // ignora son esas dos, no la petición entera.
+    expect($caso->fentregapro->format('Y-m-d'))->toBe('2026-09-10')
+        ->and($caso->fecreci->format('Y-m-d'))->toBe('2026-09-12')
+        ->and($caso->fecAutorizacion->format('Y-m-d'))->toBe('2026-09-14')
+        ->and($caso->ObservacionTFX)->toContain('Observación nueva');
+
+    // Y no queda rastro en la bitácora de un cambio que nunca ocurrió.
+    expect(TrazabilidadCaso::where('codrad', $caso->codrad)
+        ->whereIn('campo', ['fentregapro', 'fecreci'])
+        ->count())->toBe(0);
 });
 
 test('el paquete acepta PDF de hasta 100 MB y rechaza los que no sean PDF o pasen de 100 MB', function () {
@@ -1124,11 +1191,10 @@ test('el paquete acepta PDF de hasta 100 MB y rechaza los que no sean PDF o pase
 
     $base = [
         'codservicio' => servicioDePrueba(),
+        'Codesp' => especialidadDePrueba(),
         'codMed' => (string) $admin->id,
         'estRad' => '1',
         'copago' => false,
-        'fentregapro' => '2026-07-31',
-        'fecreci' => '2026-07-30',
         'fecAutorizacion' => '2026-07-29',
         'fechavenautorizacion' => '2026-08-29',
         'procedimientos' => [['cusv_id' => $cups->id, 'N_Autorizacion' => 'A1']],
@@ -1216,12 +1282,11 @@ test('modificar el radicado funciona por POST con _method=PUT y multipart', func
     $this->actingAs($admin)->post("/tools/radicar-solicitud/{$caso->codrad}", [
         '_method' => 'PUT',
         'codservicio' => servicioDePrueba(),
+        'Codesp' => especialidadDePrueba(),
         'codMed' => (string) $admin->id,
         'estRad' => '1',
         'copago' => '1',
         'valor_copago' => '3600000',
-        'fentregapro' => '2026-08-07',
-        'fecreci' => '2026-08-07',
         'fecAutorizacion' => '2026-08-07',
         'fechavenautorizacion' => '2026-08-14',
         'ObservacionTFX' => 'pendientes de tramite',
@@ -1259,11 +1324,10 @@ test('si el guardado falla, el PDF anterior sobrevive y el nuevo no queda huerfa
     $this->actingAs($admin)
         ->putJson("/tools/radicar-solicitud/{$caso->codrad}", [
             'codservicio' => servicioDePrueba(),
+            'Codesp' => especialidadDePrueba(),
             'codMed' => (string) $admin->id,
             'estRad' => '1',
             'copago' => false,
-            'fentregapro' => '2026-08-04',
-            'fecreci' => '2026-08-05',
             'fecAutorizacion' => '2026-08-04',
             'fechavenautorizacion' => '2026-08-05',
             'paquete' => UploadedFile::fake()->create('nuevo.pdf', 100, 'application/pdf'),
@@ -1282,11 +1346,10 @@ test('si el guardado falla, el PDF anterior sobrevive y el nuevo no queda huerfa
     $this->actingAs($admin)
         ->put("/tools/radicar-solicitud/{$caso->codrad}", [
             'codservicio' => servicioDePrueba(),
+            'Codesp' => especialidadDePrueba(),
             'codMed' => (string) $admin->id,
             'estRad' => '1',
             'copago' => false,
-            'fentregapro' => '2026-08-04',
-            'fecreci' => '2026-08-05',
             'fecAutorizacion' => '2026-08-04',
             'fechavenautorizacion' => '2026-08-05',
             'paquete' => UploadedFile::fake()->create('nuevo.pdf', 100, 'application/pdf'),
@@ -2567,6 +2630,66 @@ test('cambiar solo el nombre del paciente se ve enseguida en la consulta del cas
     expect($caso->refresh()->Ndocumento)->toBe('888');
 });
 
+// Convenio activo para radicar: Nueva Radicación lo exige y debe existir en la
+// tabla convenio, colgado de una EPS.
+function convenioDePrueba(): string
+{
+    $existente = Convenio::where('nit_Convenio', 'NIT-PRUEBA')->first();
+
+    if ($existente === null) {
+        Eps::firstOrCreate(
+            ['Nombre' => 'EPS de prueba'],
+            ['nit_empresa' => 'NIT-EPS-PRUEBA', 'Estado' => true],
+        );
+
+        $existente = Convenio::create([
+            'nit_Convenio' => 'NIT-PRUEBA',
+            'nombre' => 'Convenio de prueba',
+            'regimen' => 'Contributivo',
+            'tarifa' => 'SOAT',
+            'nit_empresa' => 'NIT-EPS-PRUEBA',
+            'Estado' => true,
+        ]);
+    }
+
+    return $existente->nit_Convenio;
+}
+
+// Payload completo de Nueva Radicación. Todos los campos de esa vista son
+// obligatorios, así que las pruebas parten de este arreglo y solo sobrescriben
+// lo que están comprobando.
+function radicacionCompleta(User $usuario, EstRadicado $estado, Cups $cups): array
+{
+    return [
+        'codservicio' => servicioDePrueba(),
+        'Codesp' => especialidadDePrueba(),
+        'codMed' => (string) $usuario->id,
+        'convenio' => convenioDePrueba(),
+        'copago' => false,
+        'estRad' => (string) $estado->id,
+        'fentregapro' => '2026-06-22',
+        'fecAutorizacion' => '2026-06-22',
+        'fechavenautorizacion' => '2026-12-22',
+        'ObservacionTFX' => 'Observación de prueba',
+        'ObservacionCCX' => 'Observación CCX de prueba',
+        'procedimientos' => [['cusv_id' => $cups->id, 'N_Autorizacion' => 'AUT-000']],
+    ];
+}
+
+// Especialidad para los payloads de Modificar Radicado: el endpoint la exige
+// (es obligatoria desde que se agregó al modal) y solo valida que sea una
+// cadena, pero se registra de verdad para que el caso quede como en la vista.
+function especialidadDePrueba(): string
+{
+    $existente = Especialidad::where('espcodser', 'EP1')->first();
+
+    return ($existente ?? Especialidad::create([
+        'espcodser' => 'EP1',
+        'Nombre' => 'Especialidad de prueba',
+        'Estado' => true,
+    ]))->espcodser;
+}
+
 /**
  * Código de un servicio activo de la Sede Cali (donde nacen las radicaciones de
  * estas pruebas). Modificar Radicado exige el servicio asignado.
@@ -2594,9 +2717,9 @@ test('modificar radicado asigna el servicio a una radicacion antigua', function 
 
     $this->actingAs($admin)->putJson("/tools/radicar-solicitud/{$caso->codrad}", [
         'codservicio' => $servicio,
+        'Codesp' => especialidadDePrueba(),
         'codMed' => (string) $admin->id,
         'estRad' => '1',
-        'fentregapro' => '2026-09-01',
         'fecAutorizacion' => '2026-09-01',
         'fechavenautorizacion' => '2026-12-01',
         'ObservacionTFX' => 'OB',
@@ -2617,9 +2740,9 @@ test('modificar radicado exige el servicio y no acepta uno de otra sede', functi
         ->forceCreate(['nombre' => 'De Cartago', 'estado' => true, 'sede' => Sede::CARTAGO]);
 
     $base = [
+        'Codesp' => especialidadDePrueba(),
         'codMed' => (string) $admin->id,
         'estRad' => '1',
-        'fentregapro' => '2026-09-01',
         'fecAutorizacion' => '2026-09-01',
         'fechavenautorizacion' => '2026-12-01',
         'ObservacionTFX' => 'OB',
@@ -2644,16 +2767,19 @@ test('modificar radicado conserva un servicio que se desactivo despues', functio
 
     $this->actingAs($admin)->putJson("/tools/radicar-solicitud/{$caso->codrad}", [
         'codservicio' => $servicio,
+        'Codesp' => especialidadDePrueba(),
         'codMed' => (string) $admin->id,
         'estRad' => '1',
-        'fentregapro' => '2026-09-01',
         'fecAutorizacion' => '2026-09-01',
         'fechavenautorizacion' => '2026-12-01',
         'ObservacionTFX' => 'Cambio de observación',
         'procedimientos' => [['cusv_id' => $cups->id, 'N_Autorizacion' => 'A1']],
     ])->assertOk()->assertJsonPath('caso.servicioInactivo', true);
 
-    expect($caso->refresh()->ObservacionTFX)->toBe('Cambio de observación');
+    // OB TFX es de solo-anexar: lo guardado lleva el texto nuevo firmado con
+    // quién lo escribió y cuándo, igual que las Observaciones CCX.
+    expect($caso->refresh()->ObservacionTFX)->toStartWith('Cambio de observación')
+        ->and($caso->ObservacionTFX)->toContain($admin->name);
 });
 
 test('la grilla del historial muestra el servicio asignado y filtra por el', function () {
@@ -2749,7 +2875,6 @@ test('modificar radicado cambia el convenio por otro de la eps del paciente', fu
         'Codesp' => 'EC1',
         'codMed' => (string) $admin->id,
         'estRad' => '1',
-        'fentregapro' => '2026-09-01',
         'fecAutorizacion' => '2026-09-01',
         'fechavenautorizacion' => '2026-12-01',
         'procedimientos' => [['cusv_id' => $cups->id, 'N_Autorizacion' => 'A1']],
@@ -2794,7 +2919,6 @@ test('modificar radicado cambia la eps del paciente y acepta un convenio de la n
         'Codesp' => 'EC1',
         'codMed' => (string) $admin->id,
         'estRad' => '1',
-        'fentregapro' => '2026-09-01',
         'fecAutorizacion' => '2026-09-01',
         'fechavenautorizacion' => '2026-12-01',
         'procedimientos' => [['cusv_id' => $cups->id, 'N_Autorizacion' => 'A1']],

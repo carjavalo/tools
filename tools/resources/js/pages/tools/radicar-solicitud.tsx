@@ -2139,8 +2139,6 @@ export default function RadicarSolicitud({
         copago: false,
         valor_copago: '',
         paquete: null as File | null,
-        fentregapro: '',
-        fecreci: '',
         fecAutorizacion: '',
         fechavenautorizacion: '',
         ObservacionTFX: '',
@@ -3645,8 +3643,6 @@ export default function RadicarSolicitud({
             // Solo se manda si el usuario sube uno nuevo; de lo contrario el
             // caso conserva el PDF que ya tenía.
             paquete: null,
-            fentregapro: caso.entregaProg ?? '',
-            fecreci: caso.fecreci ?? '',
             fecAutorizacion: caso.fechaAutorizacion ?? '',
             fechavenautorizacion: caso.vencimientoAut ?? '',
             // OB TFX es acumulable: lo registrado se muestra aparte y aquí
@@ -3763,8 +3759,6 @@ export default function RadicarSolicitud({
         if (modif.copago) {
             fd.append('valor_copago', modif.valor_copago);
         }
-        fd.append('fentregapro', modif.fentregapro);
-        fd.append('fecreci', modif.fecreci);
         fd.append('fecAutorizacion', modif.fecAutorizacion);
         fd.append('fechavenautorizacion', modif.fechavenautorizacion);
         fd.append('ObservacionTFX', modif.ObservacionTFX);
@@ -10626,31 +10620,12 @@ export default function RadicarSolicitud({
                                 </SelectContent>
                             </Select>
                         </div>
-                        <div className="grid gap-2">
-                            <Label>Entrega al Servicio *</Label>
-                            <Input
-                                type="date"
-                                value={modif.fentregapro}
-                                onChange={(e) =>
-                                    setModifField('fentregapro', e.target.value)
-                                }
-                            />
-                        </div>
-                        <div className="grid gap-2">
-                            {/* Misma columna que el campo del formulario
-                                Aplicar Modificaciones: se rotula igual. Sin
-                                asterisco porque no es obligatoria: vacía
-                                significa que el servicio todavía no ha
-                                recibido la radicación. */}
-                            <Label>Fecha Recibido Serv</Label>
-                            <Input
-                                type="date"
-                                value={modif.fecreci}
-                                onChange={(e) =>
-                                    setModifField('fecreci', e.target.value)
-                                }
-                            />
-                        </div>
+                        {/* Entrega al Servicio y Fecha Recibido Serv no se
+                            muestran aquí: son fechas de trazabilidad (cuándo
+                            se entregó la radicación y cuándo la recibió el
+                            servicio) y no se pueden corregir desde este
+                            modal. La Fecha Recibido Serv la diligencia el
+                            servicio desde Aplicar Modificaciones. */}
                         <div className="grid gap-2">
                             <Label>Fecha Autorización *</Label>
                             <Input
