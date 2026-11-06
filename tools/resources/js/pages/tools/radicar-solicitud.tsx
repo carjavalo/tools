@@ -258,6 +258,22 @@ interface SubEspecialidadFiltroOpt {
     especialidades: string[];
 }
 
+/**
+ * ¿El nombre de un estado dice que la radicación se entregó al servicio?
+ *
+ * Basta con que lleve la palabra "entregado", sin importar el resto del
+ * texto. Misma regla que RadicarCaso::esEstadoEntregado() en el servidor, que
+ * es quien manda: aquí solo sirve para adelantar en la vista la fecha que va a
+ * quedar guardada.
+ */
+const esEstadoEntregado = (nombre: string | null | undefined) =>
+    (nombre ?? '')
+        .normalize('NFD')
+        .replace(/[̀-ͯ]/g, '')
+        .trim()
+        .toLowerCase()
+        .includes('entregado');
+
 // ¿La subespecialidad aparece en casos de esa especialidad? Sin distinguir
 // mayúsculas, igual que la base al filtrar.
 const subDeEspecialidad = (s: SubEspecialidadFiltroOpt, especialidad: string) =>
@@ -450,7 +466,6 @@ type RadicarForm = {
     copago: boolean;
     valor_copago: string;
     paquete: File | null;
-    fentregapro: string;
     estcod: string;
     fecAutorizacion: string;
     fechavenautorizacion: string;
@@ -2582,8 +2597,8 @@ export default function RadicarSolicitud({
         copago: false,
         valor_copago: '',
         paquete: null as File | null,
-        // Se precarga con la fecha actual, igual que "Fecha Recibido (Manual)".
-        fentregapro: today,
+        // "Entrega al Servicio" no viaja en el formulario: la pone el servidor
+        // y no se puede alterar (ver entregaAlServicio, más abajo).
         estcod: '',
         fecAutorizacion: '',
         fechavenautorizacion: '',
@@ -2591,6 +2606,20 @@ export default function RadicarSolicitud({
         ObservacionCCX: '',
         procedimientos: [{ cusv_id: '', N_Autorizacion: '' }],
     });
+
+    /**
+     * Lo que va a quedar en "Entrega al Servicio" al guardar. No es un campo
+     * del formulario: el servidor la pone sola, con la fecha del día, cuando
+     * el Estado Actual lleva la palabra "Entregado". Aquí solo se adelanta lo
+     * que va a pasar, para que quien radica lo vea antes de guardar.
+     */
+    const entregaAlServicio = useMemo(() => {
+        const nombre = estados.find(
+            (e) => String(e.id) === form.data.estRad,
+        )?.Nombre;
+
+        return esEstadoEntregado(nombre) ? today : '';
+    }, [estados, form.data.estRad, today]);
 
     // Búsqueda automática del paciente por documento (debounced).
     useEffect(() => {
@@ -6106,18 +6135,27 @@ export default function RadicarSolicitud({
                                                 </span>
                                             )}
                                         </Field>
-                                        <Field label="Entrega al Servicio *">
+                                        {/* La fecha la pone el servidor sola, el
+                                            día en que la radicación pasa a un
+                                            estado que lleve la palabra
+                                            "Entregado". Aquí solo se muestra
+                                            lo que va a quedar guardado: no hay
+                                            nada que diligenciar ni se puede
+                                            cambiar. */}
+                                        <Field label="Entrega al Servicio">
                                             <Input
                                                 type="date"
-                                                value={form.data.fentregapro}
+                                                value={entregaAlServicio}
                                                 readOnly
-                                                className="bg-muted/40"
+                                                tabIndex={-1}
+                                                aria-readonly="true"
+                                                className="pointer-events-none bg-muted/40"
                                             />
-                                            {form.errors.fentregapro && (
-                                                <span className="text-xs text-red-600">
-                                                    {form.errors.fentregapro}
-                                                </span>
-                                            )}
+                                            <span className="text-[11px] text-muted-foreground">
+                                                {entregaAlServicio
+                                                    ? 'Se diligencia sola porque el estado escogido lleva la palabra «Entregado».'
+                                                    : 'Se diligencia sola el día en que el estado pase a uno que lleve la palabra «Entregado».'}
+                                            </span>
                                         </Field>
                                         {/*
                                         Estado QX no se diligencia en

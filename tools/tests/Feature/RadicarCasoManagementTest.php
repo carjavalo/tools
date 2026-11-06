@@ -1095,12 +1095,10 @@ test('modificar el radicado y subir el PDF no exige ni toca las fechas de trazab
     $admin = User::factory()->create();
     $cups = Cups::create(['Nombre' => 'Proc', 'Estado' => true]);
     Especialidad::create(['espcodser' => 'EF1', 'Nombre' => 'Cirugía', 'Estado' => true]);
-    $caso = RadicarCaso::create([
-        'Ndocumento' => '9701',
-        'estRad' => '1',
-        'fentregapro' => '2026-08-20',
-        'fecreci' => '2026-08-21',
-    ]);
+    // fentregapro no es asignable: la pone sola la radicación al pasar a un
+    // estado "Entregado". Para montar un caso que ya la tenga, se fuerza.
+    $caso = RadicarCaso::create(['Ndocumento' => '9701', 'estRad' => '1']);
+    $caso->forceFill(['fentregapro' => '2026-08-20', 'fecreci' => '2026-08-21'])->save();
 
     $this->actingAs($admin)
         ->put("/tools/radicar-solicitud/{$caso->codrad}", [
@@ -1134,12 +1132,8 @@ test('Modificar Radicado ignora la Entrega al Servicio y la Fecha Recibido Serv'
     $admin = User::factory()->create();
     $cups = Cups::create(['Nombre' => 'Proc', 'Estado' => true]);
     Especialidad::create(['espcodser' => 'EF2', 'Nombre' => 'Cirugía', 'Estado' => true]);
-    $caso = RadicarCaso::create([
-        'Ndocumento' => '9702',
-        'estRad' => '1',
-        'fentregapro' => '2026-09-10',
-        'fecreci' => '2026-09-12',
-    ]);
+    $caso = RadicarCaso::create(['Ndocumento' => '9702', 'estRad' => '1']);
+    $caso->forceFill(['fentregapro' => '2026-09-10', 'fecreci' => '2026-09-12'])->save();
 
     $payload = [
         'codservicio' => servicioDePrueba(),
@@ -1232,10 +1226,10 @@ test('las fechas del caso llegan como Y-m-d y no en formato ISO', function () {
         'Ndocumento' => '9920',
         'estRad' => '1',
         'fecreci' => '2026-07-30',
-        'fentregapro' => '2026-07-30',
         'fecAutorizacion' => '2026-05-04',
         'fechavenautorizacion' => '2026-11-04',
     ]);
+    $caso->forceFill(['fentregapro' => '2026-07-30'])->save();
 
     // Sin formatear saldrían como 2026-07-30T00:00:00.000000Z, que además
     // deja vacío el <input type="date"> del modal Modificar Radicado.
@@ -2597,12 +2591,12 @@ test('cada fila del informe lleva la radicación completa', function () {
         'estRad' => '1',
         'Codesp' => 'E9',
         'convenio' => 'NIT-9',
-        'fentregapro' => '2026-08-26',
         'fecAutorizacion' => '2026-08-20',
         'fechavenautorizacion' => '2027-02-20',
         'ObservacionTFX' => 'Texto TFX',
         'ObservacionCCX' => 'Anotación de contratación',
     ]);
+    $caso->forceFill(['fentregapro' => '2026-08-26'])->save();
     CupsAnezado::create([
         'codRadicado' => (string) $caso->codrad,
         'cusv_id' => $cups->id,

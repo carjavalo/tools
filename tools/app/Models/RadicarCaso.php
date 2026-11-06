@@ -6,6 +6,7 @@ use App\Support\Sede;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Str;
 
 class RadicarCaso extends Model
 {
@@ -59,7 +60,11 @@ class RadicarCaso extends Model
         'paquete',
         'maos',
         'estRad',
-        'fentregapro',
+        // 'fentregapro' (Entrega al Servicio) NO es asignable: la pone sola
+        // esta clase cuando el Estado Actual pasa a uno que lleve la palabra
+        // "Entregado" (ver booted()). Dejarla fuera de aquí es lo que impide
+        // que una petición, una regla de validación nueva o un update
+        // descuidado la cambien: ningún usuario puede alterarla.
         'codestsecundario',
         'fecreci',
         'estcod',
@@ -90,6 +95,22 @@ class RadicarCaso extends Model
             'venc_anestesia' => 'date:Y-m-d',
             'desactivado_en' => 'datetime',
         ];
+    }
+
+    /**
+     * ¿El nombre de un estado dice que la radicación se entregó al servicio?
+     *
+     * Basta con que lleve la palabra "entregado" en cualquier posición, sin
+     * importar el resto del texto: "Entregado", "Entregado a Programacion",
+     * "Caso entregado a cirugía"… Se compara sin tildes, sin mayúsculas y sin
+     * espacios de sobra, porque el catálogo (Gestión Estado) lo escriben los
+     * usuarios y no se puede depender de cómo lo teclearon.
+     */
+    public static function esEstadoEntregado(?string $nombre): bool
+    {
+        $normalizado = strtolower(trim(Str::ascii((string) $nombre)));
+
+        return $normalizado !== '' && str_contains($normalizado, 'entregado');
     }
 
     /**
@@ -175,6 +196,37 @@ class RadicarCaso extends Model
 
         static::creating(function (RadicarCaso $caso) {
             $caso->sede ??= Sede::activa() ?? Sede::CALI;
+        });
+
+        /*
+         * "Entrega al Servicio" (fentregapro) se diligencia sola: es la fecha
+         * en que la radicación pasó a manos del servicio, y eso ocurre cuando
+         * su Estado Actual cambia a uno que lleve la palabra "Entregado".
+         *
+         * Va aquí y no en un controlador por dos razones. La primera es que
+         * así vale por igual en los cuatro sitios donde el estado puede
+         * cambiar —Nueva Radicación, Radicado Hospitalario, Modificar Radicado
+         * y Aplicar Modificaciones— y ninguna ruta nueva puede olvidarlo. La
+         * segunda es que ningún usuario puede alterar la fecha: la columna no
+         * es asignable (ver $fillable), así que el único camino para
+         * escribirla es este, y este solo escribe la fecha de hoy.
+         *
+         * Solo actúa cuando el estado cambia: guardar cualquier otro campo de
+         * una radicación ya entregada no mueve la fecha. Si el caso sale de un
+         * estado "Entregado" y vuelve a entrar, se vuelve a sellar con el día
+         * de la nueva entrega, que es la que está vigente; la anterior queda
+         * en la bitácora del caso.
+         */
+        static::saving(function (RadicarCaso $caso) {
+            if (! $caso->isDirty('estRad')) {
+                return;
+            }
+
+            $nombre = EstRadicado::find($caso->estRad)?->Nombre;
+
+            if (self::esEstadoEntregado($nombre)) {
+                $caso->fentregapro = now()->toDateString();
+            }
         });
     }
 }

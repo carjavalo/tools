@@ -1079,12 +1079,16 @@ class RadicarCasoController extends Controller
             // Paquete: documento PDF opcional adjunto a la radicación.
             'paquete' => $this->reglasPaquete(),
             'estRad' => ['required', 'string', 'max:5'],
-            // Las fechas llegan del calendario del navegador (aaaa-mm-dd), que
-            // deja digitar años de más de 4 dígitos (p. ej. 20226). La regla
-            // date los acepta pero MySQL no, y el guardado terminaba en un
-            // error SQL: date_format:Y-m-d exige el año de 4 dígitos y lo
-            // reporta en el campo.
-            'fentregapro' => ['required', 'date', 'date_format:Y-m-d'],
+            // Entrega al Servicio (fentregapro) no se pide ni se acepta: la
+            // pone sola la radicación cuando su Estado Actual lleva la palabra
+            // "Entregado" (ver RadicarCaso::booted()). Lo que venga en la
+            // petición se ignora, y la columna tampoco es asignable.
+            //
+            // Las demás fechas llegan del calendario del navegador
+            // (aaaa-mm-dd), que deja digitar años de más de 4 dígitos (p. ej.
+            // 20226). La regla date los acepta pero MySQL no, y el guardado
+            // terminaba en un error SQL: date_format:Y-m-d exige el año de 4
+            // dígitos y lo reporta en el campo.
             // Estado secundario se retiró de la vista de Nueva Radicación: lo
             // diligencia otro rol desde el seguimiento del caso.
             'codestsecundario' => ['nullable', 'string', 'max:5'],
@@ -1132,7 +1136,6 @@ class RadicarCasoController extends Controller
             'convenio' => 'convenio',
             'valor_copago' => 'valor del copago',
             'estRad' => 'estado actual',
-            'fentregapro' => 'entrega al servicio',
             'codestsecundario' => 'estado QX',
             'fecreci' => 'fecha recibido serv',
             'fecAutorizacion' => 'fecha autorización',
