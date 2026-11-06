@@ -6143,13 +6143,16 @@ export default function RadicarSolicitud({
                                             nada que diligenciar ni se puede
                                             cambiar. */}
                                         <Field label="Entrega al Servicio">
+                                            {/* readOnly basta para que no se
+                                                pueda escribir; se deja
+                                                enfocable y seleccionable para
+                                                poder copiar la fecha. */}
                                             <Input
                                                 type="date"
                                                 value={entregaAlServicio}
                                                 readOnly
-                                                tabIndex={-1}
                                                 aria-readonly="true"
-                                                className="pointer-events-none bg-muted/40"
+                                                className="bg-muted/40"
                                             />
                                             <span className="text-[11px] text-muted-foreground">
                                                 {entregaAlServicio

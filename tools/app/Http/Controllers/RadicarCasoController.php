@@ -1330,11 +1330,17 @@ class RadicarCasoController extends Controller
             ],
             // Paquete: si no se sube uno nuevo, se conserva el que ya tenía.
             'paquete' => $this->reglasPaquete(),
-            // Entrega al Servicio (fentregapro) y Fecha Recibido Serv
-            // (fecreci) no se modifican desde aquí: son fechas de
-            // trazabilidad que quedan como se registraron al radicar y en
-            // Aplicar Modificaciones. No se validan ni se guardan, así que
-            // lo que llegue en la petición se ignora.
+            // Fecha Recibido Serv (fecreci) no se modifica desde aquí: la
+            // diligencia el servicio en Aplicar Modificaciones. No se valida
+            // ni se guarda, así que lo que llegue en la petición se ignora.
+            //
+            // Entrega al Servicio (fentregapro) tampoco se acepta de la
+            // petición, pero ojo: este endpoint SÍ puede moverla. Si el
+            // Estado Actual cambia a uno que lleve la palabra "Entregado", la
+            // radicación la sella sola con la fecha de hoy dentro del update
+            // de más abajo (ver RadicarCaso::booted()). No la pone el usuario
+            // —no hay forma de escribirle un valor—, la pone el cambio de
+            // estado.
             // Año de 4 dígitos, igual que al radicar (ver store()).
             'fecAutorizacion' => ['required', 'date', 'date_format:Y-m-d'],
             'fechavenautorizacion' => ['required', 'date', 'date_format:Y-m-d'],

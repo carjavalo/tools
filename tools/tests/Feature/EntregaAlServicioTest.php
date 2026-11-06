@@ -136,6 +136,54 @@ test('la fecha que mande la petición se ignora, venga como venga', function () 
     Carbon::setTestNow();
 });
 
+test('Radicado Hospitalario sella la fecha igual y tampoco la exige', function () {
+    Carbon::setTestNow('2026-11-06 10:30:00');
+
+    $admin = User::factory()->create();
+    $entregado = estado('Entregado a Programacion');
+    $recibido = estado('Recibido');
+
+    // La pestaña hospitalaria comparte el formulario y el endpoint, pero es
+    // otra pestaña del Gestor de Permisos: conviene fijar que se comporta
+    // igual y no quedarse solo con Nueva Radicación.
+    $hospitalaria = fn (string $doc, EstRadicado $est) => collect(payloadNuevaRadicacion($doc, $est))
+        ->except(['codservicio', 'fecAutorizacion', 'fechavenautorizacion', 'procedimientos'])
+        ->merge(['pestana' => 'hospitalario'])
+        ->all();
+
+    $this->actingAs($admin)
+        ->post('/tools/radicar-solicitud', $hospitalaria('8870', $entregado))
+        ->assertRedirect()
+        ->assertSessionHasNoErrors();
+
+    $this->actingAs($admin)
+        ->post('/tools/radicar-solicitud', $hospitalaria('8871', $recibido))
+        ->assertRedirect()
+        ->assertSessionHasNoErrors();
+
+    expect(RadicarCaso::where('Ndocumento', '8870')->firstOrFail()->fentregapro->format('Y-m-d'))
+        ->toBe('2026-11-06')
+        ->and(RadicarCaso::where('Ndocumento', '8871')->firstOrFail()->fentregapro)->toBeNull();
+
+    Carbon::setTestNow();
+});
+
+test('la fecha sellada es la de Colombia, no la de UTC', function () {
+    // A las 19:30 en Colombia (UTC-5) ya son las 00:30 del día siguiente en
+    // UTC. Una implementación que mirara el reloj en UTC sellaría el día 7 y
+    // la auditoría diría que la radicación se entregó un día después.
+    Carbon::setTestNow(Carbon::parse('2026-11-06 19:30:00', 'America/Bogota'));
+
+    expect(now()->utc()->toDateString())->toBe('2026-11-07');
+
+    $entregado = estado('Entregado a Programacion');
+    $caso = RadicarCaso::create(['Ndocumento' => '8880', 'estRad' => (string) $entregado->id]);
+
+    expect($caso->fentregapro->format('Y-m-d'))->toBe('2026-11-06');
+
+    Carbon::setTestNow();
+});
+
 test('cambiar el estado desde Aplicar Modificaciones sella la fecha', function () {
     Carbon::setTestNow('2026-11-06 08:00:00');
 

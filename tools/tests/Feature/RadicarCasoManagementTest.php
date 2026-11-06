@@ -1086,7 +1086,7 @@ test('el paquete se guarda con el radicado y el documento del paciente en el nom
     expect(basename($caso->refresh()->paquete))
         ->toMatch('/^rad-'.$caso->codrad.'_doc-1088223344_\d{8}-\d{6}-[a-z0-9]{4}\.pdf$/');
 });
-test('modificar el radicado y subir el PDF no exige ni toca las fechas de trazabilidad', function () {
+test('modificar el radicado y subir el PDF no exige ni toca las fechas que manda la petición', function () {
     // Entrega al Servicio y Fecha Recibido Serv salieron del modal Modificar
     // Radicado: son fechas de trazabilidad que diligencian la radicación y el
     // servicio. El modal ya no las manda, y si llegaran se ignoran: aquí van
@@ -1124,7 +1124,13 @@ test('modificar el radicado y subir el PDF no exige ni toca las fechas de trazab
         ->and($caso->paquete)->not->toBeNull();
 });
 
-test('Modificar Radicado ignora la Entrega al Servicio y la Fecha Recibido Serv', function () {
+// Ojo con el alcance de estas dos: comprueban que el endpoint IGNORA lo que
+// venga en la petición para esas dos fechas, con el Estado Actual sin cambiar
+// (estRad => '1' en los dos casos). Eso no significa que la Entrega al
+// Servicio sea inamovible desde aquí: si el estado cambia a uno que lleve la
+// palabra "Entregado", la radicación la sella sola con la fecha de hoy. Eso
+// se comprueba en EntregaAlServicioTest.
+test('Modificar Radicado ignora la Entrega al Servicio y la Fecha Recibido Serv que mande la petición', function () {
     // Las dos salieron del modal porque no se pueden modificar: la Entrega al
     // Servicio queda fijada al radicar y la Fecha Recibido Serv la diligencia
     // el servicio en Aplicar Modificaciones. El endpoint ya no las valida ni
