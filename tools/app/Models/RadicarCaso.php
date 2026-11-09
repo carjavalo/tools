@@ -66,7 +66,10 @@ class RadicarCaso extends Model
         // que una petición, una regla de validación nueva o un update
         // descuidado la cambien: ningún usuario puede alterarla.
         'codestsecundario',
-        'fecreci',
+        // 'fecreci' (Fecha Recibido Serv) tampoco es asignable, por lo mismo
+        // que 'fentregapro': la pone sola esta clase cuando el Estado Actual
+        // pasa a uno que lleve la palabra "Recibido" (ver booted()). Ningún
+        // usuario la diligencia ni la puede corregir.
         'estcod',
         'fecAutorizacion',
         'fechavenautorizacion',
@@ -111,6 +114,21 @@ class RadicarCaso extends Model
         $normalizado = strtolower(trim(Str::ascii((string) $nombre)));
 
         return $normalizado !== '' && str_contains($normalizado, 'entregado');
+    }
+
+    /**
+     * ¿El nombre de un estado dice que el servicio recibió la radicación?
+     *
+     * Misma regla que esEstadoEntregado() pero con la palabra "recibido":
+     * basta con que la lleve en cualquier posición, sin importar el resto del
+     * texto ("Recibido", "Recibido por el servicio", "Caso recibído"…), y se
+     * compara sin tildes, sin mayúsculas y sin espacios de sobra.
+     */
+    public static function esEstadoRecibido(?string $nombre): bool
+    {
+        $normalizado = strtolower(trim(Str::ascii((string) $nombre)));
+
+        return $normalizado !== '' && str_contains($normalizado, 'recibido');
     }
 
     /**
@@ -199,23 +217,44 @@ class RadicarCaso extends Model
         });
 
         /*
-         * "Entrega al Servicio" (fentregapro) se diligencia sola: es la fecha
-         * en que la radicación pasó a manos del servicio, y eso ocurre cuando
-         * su Estado Actual cambia a uno que lleve la palabra "Entregado".
+         * Las dos fechas del traslado al servicio se diligencian solas:
+         * "Entrega al Servicio" (fentregapro) es el día en que la radicación
+         * salió hacia el servicio y "Fecha Recibido Serv" (fecreci) el día en
+         * que el servicio la recibió. Cada una se sella cuando el Estado
+         * Actual pasa a uno que lleve su palabra: "Entregado" la primera,
+         * "Recibido" la segunda.
          *
-         * Va aquí y no en un controlador por dos razones. La primera es que
-         * así vale por igual en los cuatro sitios donde el estado puede
+         * Van aquí y no en un controlador por dos razones. La primera es que
+         * así valen por igual en los cuatro sitios donde el estado puede
          * cambiar —Nueva Radicación, Radicado Hospitalario, Modificar Radicado
-         * y Aplicar Modificaciones— y ninguna ruta nueva puede olvidarlo. La
-         * segunda es que ningún usuario puede alterar la fecha: la columna no
-         * es asignable (ver $fillable), así que el único camino para
-         * escribirla es este, y este solo escribe la fecha de hoy.
+         * y Aplicar Modificaciones— y ninguna ruta nueva puede olvidarlas. La
+         * segunda es que ningún usuario puede alterarlas: las columnas no son
+         * asignables (ver $fillable), así que el único camino para escribirlas
+         * es este, y este solo escribe la fecha de hoy.
          *
-         * Solo actúa cuando el estado cambia: guardar cualquier otro campo de
-         * una radicación ya entregada no mueve la fecha. Si el caso sale de un
-         * estado "Entregado" y vuelve a entrar, se vuelve a sellar con el día
-         * de la nueva entrega, que es la que está vigente; la anterior queda
-         * en la bitácora del caso.
+         * Solo actúan cuando el estado cambia: guardar cualquier otro campo de
+         * una radicación ya entregada o ya recibida no mueve sus fechas. Si el
+         * caso sale de uno de esos estados y vuelve a entrar, se vuelve a
+         * sellar con el día del nuevo movimiento, que es el vigente; el
+         * anterior queda en la bitácora del caso.
+         *
+         * La hora exacta no cabe en estas columnas —son DATE— y tampoco hace
+         * falta guardarla aquí: el cambio de estado que las sella queda en la
+         * bitácora con fecha, hora y autor, y es eso lo que audita el modal
+         * "Seguimiento Radicados".
+         *
+         * Las dos se diferencian en una cosa, y es a propósito: al RADICAR,
+         * "Entregado" sella y "Recibido" no.
+         *
+         * El motivo es que "Recibido" es el estado por omisión de Nueva
+         * Radicación —index() lo escoge por nombre—, así que radicar no es que
+         * el servicio haya recibido nada: es la radicación entrando al
+         * sistema, y esa fecha ya la lleva created_at (la "Fecha Recibido" de
+         * la vista, que es otra). Si se sellara ahí, toda radicación nueva
+         * nacería "recibida por el servicio" y el aviso "Sin recibir por el
+         * servicio" del Historial no volvería a salir nunca. "Entregado", en
+         * cambio, nunca es el estado por omisión: escogerlo al radicar es un
+         * acto deliberado y sí es una entrega.
          */
         static::saving(function (RadicarCaso $caso) {
             if (! $caso->isDirty('estRad')) {
@@ -226,6 +265,13 @@ class RadicarCaso extends Model
 
             if (self::esEstadoEntregado($nombre)) {
                 $caso->fentregapro = now()->toDateString();
+            }
+
+            // $caso->exists es false mientras se inserta: así la recepción
+            // solo la sella un cambio de estado de una radicación que ya
+            // existe, que es lo que de verdad es una recepción.
+            if ($caso->exists && self::esEstadoRecibido($nombre)) {
+                $caso->fecreci = now()->toDateString();
             }
         });
     }

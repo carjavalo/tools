@@ -230,6 +230,9 @@ interface SeguimientoRow {
     estadoAnterior: string;
     // Estado al que pasó; '—' en el tramo que sigue abierto.
     estadoNuevo: string;
+    // Hito del traslado al servicio que sella este cambio ('Entregado al
+    // servicio', 'Recibido por el servicio') o '—' si no sella ninguno.
+    hito: string;
     // 'AAAA-MM-DD HH:mm'. inicio = cuándo entró al estado (al radicar, en el
     // primer tramo); fechaCambio = cuándo salió (null si sigue en él).
     inicio: string | null;
@@ -273,6 +276,22 @@ const esEstadoEntregado = (nombre: string | null | undefined) =>
         .trim()
         .toLowerCase()
         .includes('entregado');
+
+/**
+ * ¿El nombre de un estado dice que el servicio recibió la radicación?
+ *
+ * Misma idea que esEstadoEntregado() con la palabra "recibido". Espeja
+ * RadicarCaso::esEstadoRecibido() en el servidor, que es quien sella la Fecha
+ * Recibido Serv; aquí solo sirve para adelantar en la vista la fecha que va a
+ * quedar guardada.
+ */
+const esEstadoRecibido = (nombre: string | null | undefined) =>
+    (nombre ?? '')
+        .normalize('NFD')
+        .replace(/[̀-ͯ]/g, '')
+        .trim()
+        .toLowerCase()
+        .includes('recibido');
 
 // ¿La subespecialidad aparece en casos de esa especialidad? Sin distinguir
 // mayúsculas, igual que la base al filtrar.
@@ -563,7 +582,9 @@ const EMPTY_SEG = {
     // Estado QX: se guarda en codestsecundario (catálogo EstRadisecundario).
     codestsecundario: '',
     codsubesp: '',
-    fecreci: '',
+    // "Fecha Recibido Serv" no viaja en el formulario: la sella el servidor
+    // cuando el Estado Actual pasa a uno con la palabra "Recibido" y no se
+    // puede alterar (ver fechaRecibidoServ, más abajo).
     venc_anestesia: '',
     ObservacionCCX: '',
     // Programación de cirugía: solo se diligencia cuando el Estado QX es
@@ -946,7 +967,7 @@ function FechaHora24({
  */
 const EMPTY_SEG_BASICO = {
     estRad: '',
-    fecreci: '',
+    // La Fecha Recibido Serv tampoco viaja aquí: la sella el cambio de estado.
     ObservacionCCX: '',
 };
 
@@ -1165,6 +1186,10 @@ const COLS_SEGUIMIENTO = [
     ['servicio', 'Servicio Asignado'],
     ['estadoAnterior', 'Estado'],
     ['estadoNuevo', 'Cambió a'],
+    // Dice cuáles de esos cambios son la entrega al servicio y la recepción
+    // por el servicio: con esta columna se auditan entregas y recibidas sin
+    // tener que interpretar el nombre de cada estado del catálogo.
+    ['hito', 'Entrega / Recibido'],
     ['inicio', 'Entró al Estado'],
     ['fechaCambio', 'Fecha y Hora del Cambio'],
     ['usuario', 'Usuario que Cambió'],
@@ -3184,6 +3209,29 @@ export default function RadicarSolicitud({
     const setSegField = (campo: string, valor: string) =>
         setSeg((prev) => ({ ...prev, [campo]: valor }));
 
+    /**
+     * Lo que va a quedar en "Fecha Recibido Serv" al aplicar el movimiento. No
+     * es un campo de los formularios del Historial: la sella el servidor, con
+     * la fecha del día, cuando el Estado Actual pasa a uno que lleve la palabra
+     * "Recibido". Aquí solo se adelanta lo que va a pasar.
+     *
+     * Con cualquier otro estado se muestra la que ya tiene el caso —el
+     * movimiento no la toca—, y vacío si el servicio todavía no la ha recibido.
+     */
+    const fechaRecibidoServ = (estRadEscogido: string) => {
+        const nombre = estados.find(
+            (e) => String(e.id) === estRadEscogido,
+        )?.Nombre;
+
+        return esEstadoRecibido(nombre) ? today : (caso?.fecreci ?? '');
+    };
+
+    /** ¿El movimiento que se está diligenciando sella hoy la Fecha Recibido Serv? */
+    const sellaRecibidoServ = (estRadEscogido: string) =>
+        esEstadoRecibido(
+            estados.find((e) => String(e.id) === estRadEscogido)?.Nombre,
+        );
+
     // El Estado QX escogido en "Aplicar Modificaciones" corresponde a
     // "Programados": solo entonces se piden los datos de la cirugía programada.
     const segEsProgramado = useMemo(
@@ -4706,6 +4754,9 @@ export default function RadicarSolicitud({
                     r.servicio,
                     r.estadoAnterior,
                     r.estadoNuevo,
+                    // Con "entregado" o "recibido" en el filtro quedan solo los
+                    // hitos: es la forma rápida de auditar entregas y recibidas.
+                    r.hito,
                     r.usuario,
                     // String() por lo mismo que en textoOrden: filtrar no debe
                     // poder dejar la vista en blanco.
@@ -7305,9 +7356,10 @@ export default function RadicarSolicitud({
                                                 label="Fecha Recibido"
                                                 value={caso.fechaRecibido}
                                             />
-                                            {/* La fecha que diligencia el
-                                                servicio desde Aplicar
-                                                Modificaciones. Se dice con
+                                            {/* La fecha que sella sola la
+                                                radicación cuando su Estado
+                                                Actual pasa a uno con la
+                                                palabra "Recibido". Se dice con
                                                 todas sus letras si el servicio
                                                 ya recibió o no: un guion
                                                 suelto no distingue "sin
@@ -7903,26 +7955,42 @@ export default function RadicarSolicitud({
                                                         </SelectContent>
                                                     </Select>
                                                 </Field>
-                                                {/* Fecha Recibido Serv: la
-                                                    registra el servicio al
-                                                    diligenciar la radicación.
-                                                    Se rotula distinto para no
+                                                {/* Fecha Recibido Serv: el día
+                                                    en que el servicio recibió
+                                                    la radicación. Se rotula
+                                                    distinto para no
                                                     confundirla con la Fecha
                                                     Recibido de Nueva
                                                     Radicación, que es la fecha
-                                                    de radicación y se auto
-                                                    diligencia. */}
+                                                    de radicación. */}
                                                 <Field label="Fecha Recibido Serv">
+                                                    {/* La pone el servidor
+                                                        sola, el día en que la
+                                                        radicación pasa a un
+                                                        estado que lleve la
+                                                        palabra "Recibido". No
+                                                        hay nada que
+                                                        diligenciar: readOnly
+                                                        basta para que no se
+                                                        pueda escribir y deja
+                                                        la fecha enfocable
+                                                        para poder copiarla. */}
                                                     <Input
                                                         type="date"
-                                                        value={seg.fecreci}
-                                                        onChange={(e) =>
-                                                            setSegField(
-                                                                'fecreci',
-                                                                e.target.value,
-                                                            )
-                                                        }
+                                                        value={fechaRecibidoServ(
+                                                            seg.estRad,
+                                                        )}
+                                                        readOnly
+                                                        aria-readonly="true"
+                                                        className="bg-muted/40"
                                                     />
+                                                    <span className="text-[11px] text-muted-foreground">
+                                                        {sellaRecibidoServ(
+                                                            seg.estRad,
+                                                        )
+                                                            ? 'Queda con la fecha de hoy porque el estado escogido lleva la palabra «Recibido».'
+                                                            : 'Se diligencia sola el día en que el estado pase a uno que lleve la palabra «Recibido».'}
+                                                    </span>
                                                 </Field>
                                                 {/* Motivo no se diligencia en
                                                     este formulario. */}
@@ -8336,7 +8404,6 @@ export default function RadicarSolicitud({
                                             titulo: 'Formulario Espe_Programa — observaciones CCX',
                                             valores: {
                                                 estRad: '',
-                                                fecreci: '',
                                                 ObservacionCCX:
                                                     segEspePrograma.ObservacionCCX,
                                             },
@@ -8440,25 +8507,33 @@ export default function RadicarSolicitud({
                                                                     </SelectContent>
                                                                 </Select>
                                                             </Field>
+                                                            {/* Igual que en el
+                                                                formulario
+                                                                completo: la
+                                                                sella el cambio
+                                                                de estado, no
+                                                                el usuario. */}
                                                             <Field label="Fecha Recibido Serv">
                                                                 <Input
                                                                     type="date"
-                                                                    value={
+                                                                    value={fechaRecibidoServ(
                                                                         f
                                                                             .valores
-                                                                            .fecreci
-                                                                    }
-                                                                    onChange={(
-                                                                        e,
-                                                                    ) =>
-                                                                        f.setCampo(
-                                                                            'fecreci',
-                                                                            e
-                                                                                .target
-                                                                                .value,
-                                                                        )
-                                                                    }
+                                                                            .estRad,
+                                                                    )}
+                                                                    readOnly
+                                                                    aria-readonly="true"
+                                                                    className="bg-muted/40"
                                                                 />
+                                                                <span className="text-[11px] text-muted-foreground">
+                                                                    {sellaRecibidoServ(
+                                                                        f
+                                                                            .valores
+                                                                            .estRad,
+                                                                    )
+                                                                        ? 'Queda con la fecha de hoy porque el estado escogido lleva la palabra «Recibido».'
+                                                                        : 'Se diligencia sola el día en que el estado pase a uno que lleve la palabra «Recibido».'}
+                                                                </span>
                                                             </Field>
                                                         </>
                                                     )}
@@ -10481,7 +10556,15 @@ export default function RadicarSolicitud({
                             estado venía la radicación, a cuál pasó, cuándo,
                             quién lo hizo y cuánto tiempo estuvo en el estado
                             anterior. El primer tramo se cuenta desde que se
-                            radicó el caso. Las filas marcadas{' '}
+                            radicó el caso. La columna{' '}
+                            <span className="font-medium">
+                                Entrega / Recibido
+                            </span>{' '}
+                            marca los dos cambios que sellan fecha en la
+                            radicación —el estado que lleva la palabra
+                            «Entregado» y el que lleva la palabra «Recibido»—,
+                            para auditar entregas y recibidas con su fecha, su
+                            hora y quién las hizo. Las filas marcadas{' '}
                             <span className="font-medium">en curso</span> son el
                             tiempo que la radicación lleva esperando en el
                             estado en que está ahora. El conteo se detiene
@@ -10501,7 +10584,7 @@ export default function RadicarSolicitud({
                                 onChange={(e) =>
                                     setTiemposFiltro(e.target.value)
                                 }
-                                placeholder="Filtrar por N° caso, documento, paciente, especialidad, servicio, estado o usuario…"
+                                placeholder="Filtrar por N° caso, documento, paciente, especialidad, servicio, estado, hito (entregado / recibido) o usuario…"
                                 className="pl-9"
                             />
                         </div>
@@ -10590,7 +10673,7 @@ export default function RadicarSolicitud({
                     )}
 
                     <div className="max-h-[55vh] overflow-auto rounded-lg border">
-                        <table className="w-full min-w-[1500px] text-sm">
+                        <table className="w-full min-w-[1700px] text-sm">
                             <thead className="sticky top-0 z-10 bg-muted/80 backdrop-blur">
                                 <tr className="text-left text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
                                     {COLS_SEGUIMIENTO.map(([col, titulo]) => (
@@ -10670,6 +10753,22 @@ export default function RadicarSolicitud({
                                             </td>
                                             <td className="px-3 py-2">
                                                 {r.estadoNuevo}
+                                            </td>
+                                            {/* Entrega / Recibido: se resalta
+                                                porque es el hito que se
+                                                audita. La fecha y la hora
+                                                exactas del hito son las de la
+                                                columna siguiente. */}
+                                            <td className="px-3 py-2 whitespace-nowrap">
+                                                {r.hito && r.hito !== '—' ? (
+                                                    <span className="rounded-full border border-emerald-300 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-800 uppercase dark:border-emerald-800 dark:text-emerald-200">
+                                                        {r.hito}
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-muted-foreground">
+                                                        —
+                                                    </span>
+                                                )}
                                             </td>
                                             <td className="px-3 py-2 whitespace-nowrap">
                                                 {r.inicio ?? '—'}
@@ -11846,9 +11945,10 @@ export default function RadicarSolicitud({
                         {/* Entrega al Servicio y Fecha Recibido Serv no se
                             muestran aquí: son fechas de trazabilidad (cuándo
                             se entregó la radicación y cuándo la recibió el
-                            servicio) y no se pueden corregir desde este
-                            modal. La Fecha Recibido Serv la diligencia el
-                            servicio desde Aplicar Modificaciones. */}
+                            servicio) y no se pueden corregir desde ningún
+                            lado. Las sella sola la radicación cuando su Estado
+                            Actual pasa a uno que lleve la palabra "Entregado"
+                            o la palabra "Recibido". */}
                         <div className="grid gap-2">
                             <Label>Fecha Autorización *</Label>
                             <Input

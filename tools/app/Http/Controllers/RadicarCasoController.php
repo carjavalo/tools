@@ -1092,8 +1092,9 @@ class RadicarCasoController extends Controller
             // Estado secundario se retiró de la vista de Nueva Radicación: lo
             // diligencia otro rol desde el seguimiento del caso.
             'codestsecundario' => ['nullable', 'string', 'max:5'],
-            // Fecha Recibido tampoco está en la vista.
-            'fecreci' => ['nullable', 'date', 'date_format:Y-m-d'],
+            // Fecha Recibido Serv (fecreci) tampoco se pide ni se acepta, por
+            // lo mismo que la Entrega al Servicio: la pone sola la radicación
+            // cuando su Estado Actual lleva la palabra "Recibido".
             // En Radicado Hospitalario estas dos fechas no se piden.
             'fecAutorizacion' => $esHospitalario
                 ? ['nullable', 'date', 'date_format:Y-m-d']
@@ -1137,7 +1138,6 @@ class RadicarCasoController extends Controller
             'valor_copago' => 'valor del copago',
             'estRad' => 'estado actual',
             'codestsecundario' => 'estado QX',
-            'fecreci' => 'fecha recibido serv',
             'fecAutorizacion' => 'fecha autorización',
             'fechavenautorizacion' => 'fecha vencimiento autorización',
             'ObservacionTFX' => 'OB TFX',
@@ -1330,17 +1330,15 @@ class RadicarCasoController extends Controller
             ],
             // Paquete: si no se sube uno nuevo, se conserva el que ya tenía.
             'paquete' => $this->reglasPaquete(),
-            // Fecha Recibido Serv (fecreci) no se modifica desde aquí: la
-            // diligencia el servicio en Aplicar Modificaciones. No se valida
-            // ni se guarda, así que lo que llegue en la petición se ignora.
-            //
-            // Entrega al Servicio (fentregapro) tampoco se acepta de la
-            // petición, pero ojo: este endpoint SÍ puede moverla. Si el
-            // Estado Actual cambia a uno que lleve la palabra "Entregado", la
-            // radicación la sella sola con la fecha de hoy dentro del update
-            // de más abajo (ver RadicarCaso::booted()). No la pone el usuario
-            // —no hay forma de escribirle un valor—, la pone el cambio de
-            // estado.
+            // Entrega al Servicio (fentregapro) y Fecha Recibido Serv
+            // (fecreci) no se aceptan de la petición —no se validan ni se
+            // guardan, así que lo que llegue se ignora—, pero ojo: este
+            // endpoint SÍ puede moverlas. Si el Estado Actual cambia a uno que
+            // lleve la palabra "Entregado" o la palabra "Recibido", la
+            // radicación sella la fecha que corresponda con el día de hoy
+            // dentro del update de más abajo (ver RadicarCaso::booted()). No
+            // las pone el usuario —no hay forma de escribirles un valor—, las
+            // pone el cambio de estado.
             // Año de 4 dígitos, igual que al radicar (ver store()).
             'fecAutorizacion' => ['required', 'date', 'date_format:Y-m-d'],
             'fechavenautorizacion' => ['required', 'date', 'date_format:Y-m-d'],
@@ -1539,10 +1537,12 @@ class RadicarCasoController extends Controller
                 Rule::in($estadosPermitidos->pluck('id')->map(fn ($id) => (string) $id)->all()),
             ],
             'codsubesp' => ['nullable', 'string', 'max:10'],
-            // Fecha Recibido Serv: la registra el servicio al diligenciar el
-            // seguimiento. No es la fecha de radicación (created_at) que la
+            // Fecha Recibido Serv (fecreci) no se pide ni se acepta: la sella
+            // sola la radicación cuando el Estado Actual que se escoge aquí
+            // lleva la palabra "Recibido" (ver RadicarCaso::booted()). Lo que
+            // venga en la petición se ignora, y la columna tampoco es
+            // asignable. No es la fecha de radicación (created_at), que la
             // pestaña Nueva Radicación auto diligencia.
-            'fecreci' => ['nullable', 'date'],
             // Motivo se retiró del formulario: ya no se diligencia aquí.
             'maos' => ['boolean'],
             'venc_anestesia' => ['nullable', 'date'],
@@ -1570,7 +1570,6 @@ class RadicarCasoController extends Controller
         ], [
             'obs_revision_hemo' => 'observaciones de revisión clínica hemodinamia',
             'estRad' => 'estado actual',
-            'fecreci' => 'fecha recibido serv',
             'fecha_programacion' => 'fecha de programación',
             'especialista_medico_id' => 'especialista médico',
             'quirofano_id' => 'quirófano',
@@ -1666,7 +1665,24 @@ class RadicarCasoController extends Controller
             ) ?? $previas;
         }
 
-        DB::transaction(function () use ($caso, $data, $request, $entradaCcx, $acumuladoCcx, $acumuladoRevisionHemo, $esProgramado, $datosProgramacion, $tramosNuevosPrg) {
+        // Fecha Recibido Serv: la sella el cambio de estado, no el usuario. Al
+        // caso se la pone el modelo (RadicarCaso::booted()), pero la foto del
+        // seguimiento guarda su propia copia y seguimiento_caso no pasa por
+        // ese hook: de ahí que se resuelva también aquí.
+        //
+        // La condición repite el isDirty del modelo —solo sella si el estado
+        // de verdad cambia— para que la foto no se quede con una fecha que el
+        // caso no tiene: volver a aplicar el mismo estado no es una recepción
+        // nueva. El patrón del nombre no se repite: lo resuelve el modelo.
+        $estadoCambia = ! empty($data['estRad'])
+            && (string) $caso->estRad !== (string) $data['estRad'];
+
+        $fechaRecibidoServ = $estadoCambia
+            && RadicarCaso::esEstadoRecibido(EstRadicado::find($data['estRad'])?->Nombre)
+                ? now()->toDateString()
+                : null;
+
+        DB::transaction(function () use ($caso, $data, $request, $entradaCcx, $acumuladoCcx, $acumuladoRevisionHemo, $esProgramado, $datosProgramacion, $tramosNuevosPrg, $fechaRecibidoServ) {
             // Antes de escribir nada: si la programación ya existe, se rechaza
             // todo el movimiento y el usuario conserva lo que diligenció.
             if ($esProgramado) {
@@ -1687,6 +1703,10 @@ class RadicarCasoController extends Controller
             SeguimientoCaso::create(array_merge(Arr::except($data, ['estRad', 'maos']), [
                 'codrad' => $caso->codrad,
                 'user_id' => $request->user()?->id,
+                // Ya no llega del formulario: va la que sella este movimiento,
+                // o null si el estado escogido no dice "Recibido" (es lo que
+                // pasaba antes cuando el usuario dejaba el campo en blanco).
+                'fecreci' => $fechaRecibidoServ,
             ]));
 
             // Aplicar al caso solo los campos diligenciados (no vaciar con blancos).
@@ -2400,6 +2420,39 @@ class RadicarCasoController extends Controller
     }
 
     /**
+     * ¿El cambio a este estado es uno de los hitos del traslado al servicio?
+     *
+     * Son los dos movimientos con los que la radicación sella fecha sola: la
+     * entrega al servicio (estado con la palabra "Entregado") y la recepción
+     * por el servicio (estado con la palabra "Recibido"). Nombrarlos en su
+     * propia columna del modal "Seguimiento Radicados" es lo que permite
+     * auditar entregas y recibidas sin ir leyendo uno a uno los nombres del
+     * catálogo de estados, que los administran los usuarios y cambian.
+     *
+     * La fecha y la hora exactas del hito no se repiten aquí: son las de la
+     * misma fila (Fecha y Hora del Cambio), junto con el usuario que lo hizo.
+     * Por eso la columna vale también para los movimientos anteriores a que
+     * las fechas se sellaran solas: dice qué fue el movimiento, no qué quedó
+     * guardado en la columna del caso.
+     *
+     * Las dos reglas se evalúan en el orden del proceso —primero la entrega,
+     * después la recepción— y gana la primera que coincida; un estado que
+     * llevara las dos palabras se nombraría como entrega.
+     */
+    private function hitoDelEstado(?string $nombre): string
+    {
+        if (RadicarCaso::esEstadoEntregado($nombre)) {
+            return 'Entregado al servicio';
+        }
+
+        if (RadicarCaso::esEstadoRecibido($nombre)) {
+            return 'Recibido por el servicio';
+        }
+
+        return '—';
+    }
+
+    /**
      * Cuánto duró un tramo, en palabras: "3 d 4 h 12 m". Devuelve '—' cuando
      * no se puede calcular (una radicación antigua sin fecha de creación).
      */
@@ -2589,6 +2642,9 @@ class RadicarCasoController extends Controller
                     ...$datosCaso,
                     'estadoAnterior' => trim((string) $cambio->anterior) ?: '—',
                     'estadoNuevo' => trim((string) $cambio->nuevo) ?: '—',
+                    // Hito del traslado al servicio, si este cambio es uno de
+                    // ellos: es lo que permite auditar entregas y recibidas.
+                    'hito' => $this->hitoDelEstado($cambio->nuevo),
                     'inicio' => optional($inicioTramo)->format('Y-m-d H:i'),
                     'fechaCambio' => optional($cambio->created_at)->format('Y-m-d H:i'),
                     // Aquí ya no puede haber un Super Admin: su cambio se
@@ -2613,6 +2669,11 @@ class RadicarCasoController extends Controller
                     ...$datosCaso,
                     'estadoAnterior' => $estadoActual ?: '—',
                     'estadoNuevo' => '—',
+                    // El tramo abierto no es un movimiento: nadie cambió nada
+                    // todavía, así que no sella ninguna fecha. El hito del
+                    // estado en que está ya salió en la fila del cambio que lo
+                    // puso ahí.
+                    'hito' => '—',
                     'inicio' => optional($inicioTramo)->format('Y-m-d H:i'),
                     'fechaCambio' => null,
                     'usuario' => '—',
@@ -3819,11 +3880,12 @@ class RadicarCasoController extends Controller
         $med = $caso->codMed ? User::find($caso->codMed) : null;
         $estado = $caso->estRad ? EstRadicado::find($caso->estRad) : null;
 
-        // Fecha Recibido Serv. Manda la columna del caso; si está vacía se
-        // busca en el último seguimiento que sí la diligenció. Sin ese
-        // respaldo, una radicación que el servicio ya recibió pero cuyo dato
-        // solo quedó en la foto del seguimiento se consultaría como si nunca
-        // hubiera sido recibida.
+        // Fecha Recibido Serv. Manda la columna del caso, que es la que sella
+        // el cambio de estado; si está vacía se busca en el último seguimiento
+        // que la trae. Ese respaldo es por las radicaciones de antes: cuando
+        // la fecha se digitaba a mano podía quedar solo en la foto del
+        // seguimiento, y sin él se consultarían como si nunca hubieran sido
+        // recibidas.
         $fechaRecibidoServ = $caso->fecreci ?? SeguimientoCaso::where('codrad', $caso->codrad)
             ->whereNotNull('fecreci')
             ->orderByDesc('id')
@@ -3904,10 +3966,11 @@ class RadicarCasoController extends Controller
             // arreglo saldría como 2026-07-30T00:00:00.000000Z, que además
             // deja vacío el <input type="date"> de Modificar Radicado.
             //
-            // 'fecreci' es la Fecha Recibido Serv, la que diligencia el
-            // servicio desde Aplicar Modificaciones. No confundirla con
-            // 'fechaRecibido' (created_at), la fecha de radicación. Vacía
-            // significa que el servicio todavía no ha recibido la radicación.
+            // 'fecreci' es la Fecha Recibido Serv: la sella sola la radicación
+            // el día en que su Estado Actual pasa a uno que lleve la palabra
+            // "Recibido". No confundirla con 'fechaRecibido' (created_at), la
+            // fecha de radicación. Vacía significa que el servicio todavía no
+            // ha recibido la radicación.
             'fecreci' => optional($fechaRecibidoServ)->format('Y-m-d'),
             'entregaProg' => optional($caso->fentregapro)->format('Y-m-d'),
             'fechaAutorizacion' => optional($caso->fecAutorizacion)->format('Y-m-d'),

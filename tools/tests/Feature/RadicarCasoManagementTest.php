@@ -21,6 +21,7 @@ use App\Models\TrazabilidadCaso;
 use App\Models\User;
 use App\Support\Sede;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia as Assert;
 
@@ -113,7 +114,6 @@ test('a caso can be radicado', function () {
         ->from('/tools/radicar-solicitud')
         ->post('/tools/radicar-solicitud', [...radicacionCompleta($user, $recibido, $cups), ...[
             'Ndocumento' => '1234567890',
-            'fecreci' => '2026-06-23',
         ]])
         ->assertRedirect(route('tools.radicar-solicitud'));
 
@@ -262,15 +262,23 @@ test('aplicar modificacion logs a trazabilidad record and updates the case', fun
         ->and($caso->ObservacionCCX)->toContain($user->name);
 });
 
-test('la Fecha Recibido Serv se guarda sola y se ve en la consulta y en el informe', function () {
-    $user = User::factory()->create();
-    $caso = RadicarCaso::create(['Ndocumento' => '9975', 'estRad' => '1']);
+test('la Fecha Recibido Serv se sella sola y se ve en la consulta y en el informe', function () {
+    // La fecha ya no se diligencia: la sella la radicación el día en que su
+    // Estado Actual pasa a uno que lleve la palabra "Recibido". Lo que se fija
+    // aquí es que desde ahí llegue a la consulta y a TODA fila del informe;
+    // el sello en sí se cubre en FechaRecibidoServTest.
+    Carbon::setTestNow('2026-08-24 09:00:00');
 
-    // El formulario no obliga a diligenciar todos los campos: basta con la
-    // fecha para que quede guardada.
+    $user = User::factory()->create();
+    $cotizado = EstRadicado::create(['Nombre' => 'Cotizado para Autorizacion', 'Estado' => true]);
+    $recibido = EstRadicado::create(['Nombre' => 'Recibido', 'Estado' => true]);
+    // Nace en un estado que no sella: así el movimiento de abajo sí es el
+    // cambio que la sella.
+    $caso = RadicarCaso::create(['Ndocumento' => '9975', 'estRad' => (string) $cotizado->id]);
+
     $this->actingAs($user)
         ->postJson("/tools/radicar-solicitud/{$caso->codrad}/seguimiento", [
-            'fecreci' => '2026-08-24',
+            'estRad' => (string) $recibido->id,
         ])
         ->assertOk()
         ->assertJsonPath('caso.fecreci', '2026-08-24');
@@ -309,11 +317,14 @@ test('la Fecha Recibido Serv se guarda sola y se ve en la consulta y en el infor
 
     expect($filas)->not->toBeEmpty()
         ->and($filas->pluck('fechaRecibidoDev')->unique()->all())->toBe(['2026-08-24']);
+
+    Carbon::setTestNow();
 });
 
 test('la consulta muestra vacia la Fecha Recibido Serv mientras el servicio no reciba', function () {
     // Es lo que la vista rotula "Sin recibir por el servicio": el caso existe
-    // pero nadie ha diligenciado la fecha desde Aplicar Modificaciones.
+    // y su estado todavía no lleva la palabra "Recibido", así que nada ha
+    // sellado la fecha.
     $user = User::factory()->create();
     $caso = RadicarCaso::create(['Ndocumento' => '9976', 'estRad' => '1']);
 
@@ -1095,8 +1106,9 @@ test('modificar el radicado y subir el PDF no exige ni toca las fechas que manda
     $admin = User::factory()->create();
     $cups = Cups::create(['Nombre' => 'Proc', 'Estado' => true]);
     Especialidad::create(['espcodser' => 'EF1', 'Nombre' => 'Cirugía', 'Estado' => true]);
-    // fentregapro no es asignable: la pone sola la radicación al pasar a un
-    // estado "Entregado". Para montar un caso que ya la tenga, se fuerza.
+    // Ninguna de las dos es asignable: las pone sola la radicación al pasar a
+    // un estado "Entregado" o "Recibido". Para montar un caso que ya las
+    // tenga, se fuerzan.
     $caso = RadicarCaso::create(['Ndocumento' => '9701', 'estRad' => '1']);
     $caso->forceFill(['fentregapro' => '2026-08-20', 'fecreci' => '2026-08-21'])->save();
 
@@ -1126,15 +1138,16 @@ test('modificar el radicado y subir el PDF no exige ni toca las fechas que manda
 
 // Ojo con el alcance de estas dos: comprueban que el endpoint IGNORA lo que
 // venga en la petición para esas dos fechas, con el Estado Actual sin cambiar
-// (estRad => '1' en los dos casos). Eso no significa que la Entrega al
-// Servicio sea inamovible desde aquí: si el estado cambia a uno que lleve la
-// palabra "Entregado", la radicación la sella sola con la fecha de hoy. Eso
-// se comprueba en EntregaAlServicioTest.
+// (estRad => '1' en los dos casos). Eso no significa que sean inamovibles
+// desde aquí: si el estado cambia a uno que lleve la palabra "Entregado" o la
+// palabra "Recibido", la radicación sella la fecha que corresponda con el día
+// de hoy. Eso se comprueba en EntregaAlServicioTest y en
+// FechaRecibidoServTest.
 test('Modificar Radicado ignora la Entrega al Servicio y la Fecha Recibido Serv que mande la petición', function () {
-    // Las dos salieron del modal porque no se pueden modificar: la Entrega al
-    // Servicio queda fijada al radicar y la Fecha Recibido Serv la diligencia
-    // el servicio en Aplicar Modificaciones. El endpoint ya no las valida ni
-    // las guarda: ni las exige si faltan, ni las toca si llegan.
+    // Las dos salieron del modal porque no las diligencia ningún usuario: las
+    // sella sola la radicación con el cambio de Estado Actual. El endpoint ya
+    // no las valida ni las acepta: ni las exige si faltan, ni las toca si
+    // llegan.
     $admin = User::factory()->create();
     $cups = Cups::create(['Nombre' => 'Proc', 'Estado' => true]);
     Especialidad::create(['espcodser' => 'EF2', 'Nombre' => 'Cirugía', 'Estado' => true]);
@@ -1231,11 +1244,12 @@ test('las fechas del caso llegan como Y-m-d y no en formato ISO', function () {
     $caso = RadicarCaso::create([
         'Ndocumento' => '9920',
         'estRad' => '1',
-        'fecreci' => '2026-07-30',
         'fecAutorizacion' => '2026-05-04',
         'fechavenautorizacion' => '2026-11-04',
     ]);
-    $caso->forceFill(['fentregapro' => '2026-07-30'])->save();
+    // Las dos fechas del traslado al servicio no son asignables: se fuerzan
+    // para montar un caso que ya las tenga (ver FechaRecibidoServTest).
+    $caso->forceFill(['fentregapro' => '2026-07-30', 'fecreci' => '2026-07-30'])->save();
 
     // Sin formatear saldrían como 2026-07-30T00:00:00.000000Z, que además
     // deja vacío el <input type="date"> del modal Modificar Radicado.
@@ -1967,6 +1981,8 @@ test('la sub-vista del formulario básico existe y va justo debajo de Cotizacion
 test('un rol que solo tiene el formulario básico puede guardar el seguimiento', function () {
     // Es el caso que importa: con el permiso del formulario completo apagado,
     // el middleware rechazaba la petición y el básico no podía guardar nada.
+    Carbon::setTestNow('2026-08-26 09:00:00');
+
     $rol = Role::create(['Nombre' => 'Servicio Basico', 'Estado' => true]);
     $usuario = User::factory()->create(['rol' => 'Servicio Basico']);
 
@@ -1974,23 +1990,29 @@ test('un rol que solo tiene el formulario básico puede guardar el seguimiento',
     Permiso::create(['role_id' => $rol->id, 'vista' => 'radicar-solicitud-seguimiento', 'ver' => false]);
     Permiso::create(['role_id' => $rol->id, 'vista' => 'radicar-solicitud-seguimiento-basico', 'ver' => true]);
 
+    // El caso nace en el estado neutro para que el movimiento sí sea un
+    // cambio: la fecha la sella el cambio, no el guardado.
+    $inicial = EstRadicado::create(['Nombre' => 'Cotizado para Autorizacion', 'Estado' => true]);
     $estado = EstRadicado::create(['Nombre' => 'Recibido Serv', 'Estado' => true]);
     $rol->estadosRadicado()->sync([$estado->id]);
 
-    $caso = RadicarCaso::create(['Ndocumento' => '9990', 'estRad' => (string) $estado->id]);
+    $caso = RadicarCaso::create(['Ndocumento' => '9990', 'estRad' => (string) $inicial->id]);
 
     $this->actingAs($usuario)
         ->postJson("/tools/radicar-solicitud/{$caso->codrad}/seguimiento", [
             'estRad' => (string) $estado->id,
-            'fecreci' => '2026-08-26',
             'ObservacionCCX' => 'Recibido por el servicio',
         ])
         ->assertOk();
 
     $caso->refresh();
+    // La Fecha Recibido Serv ya no viaja en el formulario: la sella el cambio
+    // de estado, y "Recibido Serv" lleva la palabra (ver FechaRecibidoServTest).
     expect($caso->fecreci->format('Y-m-d'))->toBe('2026-08-26')
         ->and($caso->ObservacionCCX)->toStartWith('Recibido por el servicio')
         ->and($caso->ObservacionCCX)->toContain($usuario->name);
+
+    Carbon::setTestNow();
 });
 
 test('la sub-vista del formulario Hemo existe y va justo debajo del básico', function () {
@@ -2005,6 +2027,8 @@ test('la sub-vista del formulario Hemo existe y va justo debajo del básico', fu
 });
 
 test('un rol que solo tiene el formulario Hemo puede guardar el seguimiento', function () {
+    Carbon::setTestNow('2026-09-22 09:00:00');
+
     $rol = Role::create(['Nombre' => 'Servicio Hemo', 'Estado' => true]);
     $usuario = User::factory()->create(['rol' => 'Servicio Hemo']);
 
@@ -2012,22 +2036,27 @@ test('un rol que solo tiene el formulario Hemo puede guardar el seguimiento', fu
     Permiso::create(['role_id' => $rol->id, 'vista' => 'radicar-solicitud-seguimiento', 'ver' => false]);
     Permiso::create(['role_id' => $rol->id, 'vista' => 'radicar-solicitud-seguimiento-hemo', 'ver' => true]);
 
+    // Igual que en el básico: nace en el estado neutro para que el movimiento
+    // sí sea un cambio.
+    $inicial = EstRadicado::create(['Nombre' => 'Cotizado para Autorizacion', 'Estado' => true]);
     $estado = EstRadicado::create(['Nombre' => 'Recibido Hemo', 'Estado' => true]);
     $rol->estadosRadicado()->sync([$estado->id]);
 
-    $caso = RadicarCaso::create(['Ndocumento' => '9993', 'estRad' => (string) $estado->id]);
+    $caso = RadicarCaso::create(['Ndocumento' => '9993', 'estRad' => (string) $inicial->id]);
 
     $this->actingAs($usuario)
         ->postJson("/tools/radicar-solicitud/{$caso->codrad}/seguimiento", [
             'estRad' => (string) $estado->id,
-            'fecreci' => '2026-09-22',
             'ObservacionCCX' => 'Recibido por Hemo',
         ])
         ->assertOk();
 
     $caso->refresh();
+    // "Recibido Hemo" lleva la palabra: la fecha la sella el cambio de estado.
     expect($caso->fecreci->format('Y-m-d'))->toBe('2026-09-22')
         ->and($caso->ObservacionCCX)->toStartWith('Recibido por Hemo');
+
+    Carbon::setTestNow();
 });
 
 test('el formulario Hemo guarda el Estado QX y la programación de cirugía', function () {
@@ -2081,7 +2110,7 @@ test('sin ninguno de los dos formularios asignados no se puede guardar el seguim
 });
 
 test('el formulario básico no borra los campos que solo trae el completo', function () {
-    // El básico manda tres campos. Los que no viajan no deben tocarse: si los
+    // El básico manda dos campos. Los que no viajan no deben tocarse: si los
     // mandara vacíos, borraría MAOS, subespecialidad o Estado QX.
     $usuario = User::factory()->create();
     $caso = RadicarCaso::create([
@@ -2091,11 +2120,11 @@ test('el formulario básico no borra los campos que solo trae el completo', func
         'codsubesp' => 'SB1',
         'venc_anestesia' => '2026-09-01',
     ]);
+    $caso->forceFill(['fecreci' => '2026-08-26'])->save();
 
     $this->actingAs($usuario)
         ->postJson("/tools/radicar-solicitud/{$caso->codrad}/seguimiento", [
             'estRad' => '',
-            'fecreci' => '2026-08-26',
             'ObservacionCCX' => 'Solo recepción',
         ])
         ->assertOk();
@@ -2104,6 +2133,8 @@ test('el formulario básico no borra los campos que solo trae el completo', func
     expect($caso->maos)->toBeTrue()
         ->and($caso->codsubesp)->toBe('SB1')
         ->and(optional($caso->venc_anestesia)->format('Y-m-d'))->toBe('2026-09-01')
+        // Sin cambio de estado la Fecha Recibido Serv tampoco se mueve: el
+        // movimiento no es una recepción nueva.
         ->and($caso->fecreci->format('Y-m-d'))->toBe('2026-08-26');
 });
 
@@ -2410,7 +2441,7 @@ test('mandar Observaciones CCX vacío no borra lo que ya estaba registrado', fun
     // Un movimiento que solo diligencia otro campo deja intacto el acumulado.
     $this->actingAs($usuario)
         ->postJson("/tools/radicar-solicitud/{$caso->codrad}/seguimiento", [
-            'fecreci' => '2026-08-26',
+            'venc_anestesia' => '2026-08-26',
             'ObservacionCCX' => '',
         ])
         ->assertOk();

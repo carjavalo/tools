@@ -586,3 +586,69 @@ test('una consulta del seguimiento sin sesion responde 401 y no una pagina de lo
     // La vista distingue "sin sesión" de "no hay datos" por este código.
     $this->getJson(URL_SEGUIMIENTO)->assertStatus(401);
 });
+
+test('la columna Entrega / Recibido nombra los dos hitos del traslado al servicio', function () {
+    // Es lo que permite auditar entregas y recibidas en este modal: la fila
+    // del cambio dice qué fue el movimiento, y su fecha, su hora y su autor
+    // son los de la misma fila.
+    $admin = User::factory()->create();
+    $recibido = EstRadicado::create(['Nombre' => 'Recibido', 'Estado' => true]);
+    rolConSeguimiento('Gestor Hitos');
+    $gestor = User::factory()->create(['rol' => 'Gestor Hitos']);
+
+    $caso = casoRadicadoEn('9170', $recibido->id, '2026-03-01 08:00:00');
+    cambioDeEstado($caso, $gestor, 'Cotizado para Autorizacion', 'ENTREGADO AL SERVICIO', '2026-03-02 09:00:00');
+    cambioDeEstado($caso, $gestor, 'ENTREGADO AL SERVICIO', 'Recibido por el servicio', '2026-03-03 10:30:00');
+    cambioDeEstado($caso, $gestor, 'Recibido por el servicio', 'Autorizado', '2026-03-04 11:00:00');
+
+    $cerradas = collect($this->actingAs($admin)->getJson(URL_SEGUIMIENTO)->assertOk()->json('rows'))
+        ->where('enCurso', false)->values();
+
+    expect($cerradas->pluck('hito')->all())->toBe([
+        'Entregado al servicio',
+        'Recibido por el servicio',
+        '—',
+    ])
+        // El hito va con la fecha y la hora exactas del movimiento que lo hizo
+        // y con el usuario que lo hizo.
+        ->and($cerradas[1]['fechaCambio'])->toBe('2026-03-03 10:30')
+        ->and($cerradas[1]['usuario'])->toContain($gestor->name);
+});
+
+test('el tramo abierto no marca hito', function () {
+    // El tramo abierto no es un movimiento: nadie ha cambiado nada todavía, así
+    // que no sella ninguna fecha. El hito del estado en que está ya salió en la
+    // fila del cambio que lo puso ahí.
+    $admin = User::factory()->create();
+    $recibido = EstRadicado::create(['Nombre' => 'Recibido', 'Estado' => true]);
+    rolConSeguimiento('Gestor Abierto');
+    $gestor = User::factory()->create(['rol' => 'Gestor Abierto']);
+
+    $caso = casoRadicadoEn('9171', $recibido->id, '2026-03-01 08:00:00');
+    cambioDeEstado($caso, $gestor, 'Cotizado para Autorizacion', 'Recibido', '2026-03-02 09:00:00');
+
+    $filas = collect($this->actingAs($admin)->getJson(URL_SEGUIMIENTO)->assertOk()->json('rows'));
+    $abierta = $filas->firstWhere('enCurso', true);
+
+    expect($abierta['estadoAnterior'])->toBe('Recibido')
+        ->and($abierta['hito'])->toBe('—')
+        ->and($filas->firstWhere('enCurso', false)['hito'])->toBe('Recibido por el servicio');
+});
+
+test('un estado que no es ni entrega ni recepción no marca hito', function () {
+    $admin = User::factory()->create();
+    $recibido = EstRadicado::create(['Nombre' => 'Recibido', 'Estado' => true]);
+    rolConSeguimiento('Gestor Neutro');
+    $gestor = User::factory()->create(['rol' => 'Gestor Neutro']);
+
+    $caso = casoRadicadoEn('9172', $recibido->id, '2026-03-01 08:00:00');
+    // "Recibe el servicio" y "Entrega al servicio" no llevan la palabra
+    // completa: no sellan fecha, así que tampoco son hitos.
+    cambioDeEstado($caso, $gestor, 'Recibe el servicio', 'Entrega al servicio', '2026-03-02 09:00:00');
+
+    $cerradas = collect($this->actingAs($admin)->getJson(URL_SEGUIMIENTO)->assertOk()->json('rows'))
+        ->where('enCurso', false)->values();
+
+    expect($cerradas)->toHaveCount(1)
+        ->and($cerradas[0]['hito'])->toBe('—');
+});

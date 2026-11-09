@@ -23,6 +23,11 @@ class SeguimientoCaso extends Model
         'codrad',
         'codestsecundario',
         'codsubesp',
+        // Copia de la Fecha Recibido Serv que estaba vigente en este
+        // movimiento. Sigue siendo asignable —a diferencia de la del caso—
+        // porque esta foto la escribe el controlador con el valor que acaba de
+        // sellar el cambio de estado, no con lo que mande la petición: el
+        // formulario ya no tiene ese campo (ver RadicarCaso::$fillable).
         'fecreci',
         'estcod',
         'venc_anestesia',
