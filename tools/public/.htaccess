@@ -5,6 +5,25 @@
 
     RewriteEngine On
 
+    # HTTPS obligatorio -- DESCOMENTAR LAS TRES LÍNEAS SOLO DESPUÉS DE INSTALAR
+    # UN CERTIFICADO CONFIABLE (cPanel -> SSL/TLS Status -> Run AutoSSL).
+    #
+    # Hoy tools.huv.gov.co responde por 443 con un certificado autofirmado y
+    # vencido el 2 de octubre de 2026: encender esto antes de reemplazarlo manda
+    # a todo el personal a la pantalla de "conexion no privada" en cada entrada.
+    #
+    # Va junto con FORZAR_HTTPS=true en el .env, que hace que las URL que arma la
+    # aplicacion salgan tambien en https; con la redireccion sola, la pagina
+    # llegaria por https con los assets en http (contenido mixto).
+    #
+    # La segunda condicion evita el bucle infinito el dia que el sitio quede
+    # detras de algo que termine el TLS por fuera (un proxy, Cloudflare): ahi
+    # %{HTTPS} llega apagado aunque el visitante venga por https.
+    #
+    #   RewriteCond %{HTTPS} !=on
+    #   RewriteCond %{HTTP:X-Forwarded-Proto} !https
+    #   RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
     # Handle Authorization Header
     RewriteCond %{HTTP:Authorization} .
     RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]

@@ -14,6 +14,7 @@ use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -31,6 +32,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        $this->forzarHttps();
+
         $this->registrarAuditoria();
 
         // Las radicaciones apuntan al paciente por su número de documento: si
@@ -38,6 +41,26 @@ class AppServiceProvider extends ServiceProvider
         User::observe(DocumentoPacienteObserver::class);
 
         $this->registrarLimitesEvarisdrop();
+    }
+
+    /**
+     * Hace que todas las URL que arma la aplicación salgan en https.
+     *
+     * Importa para algo más que la barra de direcciones: los assets, los
+     * enlaces de los PDF y el QR con que se firma el consentimiento se
+     * construyen con url() y route(). Dentro de una página servida por https,
+     * un asset en http es contenido mixto y el navegador lo bloquea; y el QR
+     * llevaría al celular del profesional a la versión insegura del sitio.
+     *
+     * Va tras el interruptor FORZAR_HTTPS (config/app.php lo explica) y no
+     * encendido de una vez: mientras el certificado del servidor no sea
+     * confiable, mandar a https es mandar a una pantalla de advertencia.
+     */
+    private function forzarHttps(): void
+    {
+        if (config('app.forzar_https')) {
+            URL::forceScheme('https');
+        }
     }
 
     /**

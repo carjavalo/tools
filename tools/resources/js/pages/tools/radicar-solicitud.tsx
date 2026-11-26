@@ -21,6 +21,7 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { usePermisosVista } from '@/hooks/use-permisos-vista';
 import AppLayout from '@/layouts/app-layout';
+import { copiarTexto } from '@/lib/copiar-texto';
 import { camposParaRol, esRolPaciente, permiteSobreUsuario } from '@/lib/roles';
 import { dashboard } from '@/routes';
 import { type BreadcrumbItem, type SharedData } from '@/types';
@@ -2508,7 +2509,15 @@ export default function RadicarSolicitud({
     // ello). Se hace aquí, en el navegador, y puede tardar en un paquete
     // grande, así que se le cuenta al usuario.
     const [firmaEstampando, setFirmaEstampando] = useState<string | null>(null);
-    const [firmaCopiada, setFirmaCopiada] = useState(false);
+    // null = sin novedad; 'copiado' = quedó en el portapapeles; 'manual' = el
+    // navegador no dejó y el enlace quedó seleccionado para copiarlo a mano.
+    const [firmaCopia, setFirmaCopia] = useState<'copiado' | 'manual' | null>(
+        null,
+    );
+    // El campo que muestra el enlace: copiar fuera de https necesita que el
+    // texto esté seleccionado en un campo del documento, y dentro del modal
+    // tiene que ser uno que ya esté en pantalla (el foco está atrapado).
+    const campoEnlaceFirma = useRef<HTMLInputElement>(null);
     // Cuando el consentimiento viene escaneado no hay texto que buscar y hay
     // que preguntar en qué página está el bloque de firma. Es un paso normal
     // del trámite, no una falla: va en su propio aviso y no en el de error.
@@ -3718,7 +3727,7 @@ export default function RadicarSolicitud({
         setFirmaUrl(null);
         setFirmaQr(null);
         setFirmaExpira(null);
-        setFirmaCopiada(false);
+        setFirmaCopia(null);
         setFirmaHecha(null);
         setFirmaPidePagina(false);
         setFirmaAviso(null);
@@ -3954,16 +3963,19 @@ export default function RadicarSolicitud({
         });
     };
 
+    // Se copia con copiarTexto porque navigator.clipboard no existe mientras
+    // el sitio se sirva por http. Y un fallo al copiar no se avisa por
+    // setFirmaError: ese aviso reemplaza el cuerpo del modal, así que borraba
+    // de la pantalla el QR, el enlace y la espera de la firma, y terminaba
+    // pidiendo copiar a mano un enlace que ya no se veía.
     const copiarEnlaceFirma = async () => {
         if (!firmaUrl) return;
-        try {
-            await navigator.clipboard.writeText(firmaUrl);
-            setFirmaCopiada(true);
-            window.setTimeout(() => setFirmaCopiada(false), 2500);
-        } catch {
-            setFirmaError(
-                'El navegador no dejó copiar el enlace. Selecciónelo y cópielo a mano.',
-            );
+
+        const copiado = await copiarTexto(firmaUrl, campoEnlaceFirma.current);
+        setFirmaCopia(copiado ? 'copiado' : 'manual');
+
+        if (copiado) {
+            window.setTimeout(() => setFirmaCopia(null), 2500);
         }
     };
 
@@ -12224,24 +12236,37 @@ export default function RadicarSolicitud({
                                     />
                                 </div>
 
-                                <div className="flex items-center gap-2">
-                                    <Input
-                                        readOnly
-                                        value={firmaUrl ?? ''}
-                                        onFocus={(e) =>
-                                            e.currentTarget.select()
-                                        }
-                                        className="text-xs"
-                                        title="Enlace que abre el QR, por si prefiere enviarlo"
-                                    />
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        onClick={copiarEnlaceFirma}
-                                        title="Copiar el enlace para enviarlo por WhatsApp o correo"
-                                    >
-                                        {firmaCopiada ? 'Copiado' : 'Copiar'}
-                                    </Button>
+                                <div className="space-y-1">
+                                    <div className="flex items-center gap-2">
+                                        <Input
+                                            ref={campoEnlaceFirma}
+                                            readOnly
+                                            value={firmaUrl ?? ''}
+                                            onFocus={(e) =>
+                                                e.currentTarget.select()
+                                            }
+                                            className="text-xs"
+                                            title="Enlace que abre el QR, por si prefiere enviarlo"
+                                        />
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            onClick={copiarEnlaceFirma}
+                                            title="Copiar el enlace para enviarlo por WhatsApp o correo"
+                                        >
+                                            {firmaCopia === 'copiado'
+                                                ? 'Copiado'
+                                                : 'Copiar'}
+                                        </Button>
+                                    </div>
+
+                                    {firmaCopia === 'manual' && (
+                                        <p className="text-xs text-amber-700 dark:text-amber-500">
+                                            El navegador no dejó copiarlo solo.
+                                            El enlace quedó seleccionado aquí
+                                            arriba: cópielo con Ctrl+C.
+                                        </p>
+                                    )}
                                 </div>
 
                                 <p className="flex items-center gap-2 text-xs text-muted-foreground">

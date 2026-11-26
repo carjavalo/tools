@@ -56,6 +56,26 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | HTTPS obligatorio
+    |--------------------------------------------------------------------------
+    |
+    | Encendido, toda URL que genere la aplicación —enlaces, assets, descargas,
+    | el QR de la firma del consentimiento— sale en https aunque la petición
+    | haya entrado por http.
+    |
+    | Viene apagado a propósito: tools.huv.gov.co responde por 443, pero con un
+    | certificado autofirmado y vencido el 2 de octubre de 2026, así que
+    | mandarlo a https hoy llevaría al personal a la pantalla de "conexión no
+    | privada". Se enciende con FORZAR_HTTPS=true en el .env del servidor DESPUÉS
+    | de instalar un certificado confiable (cPanel → SSL/TLS Status → Run
+    | AutoSSL), y de la mano de la redirección que está en public/.htaccess.
+    |
+    */
+
+    'forzar_https' => (bool) env('FORZAR_HTTPS', false),
+
+    /*
+    |--------------------------------------------------------------------------
     | Application Timezone
     |--------------------------------------------------------------------------
     |
