@@ -4,10 +4,9 @@ namespace App\Http\Controllers\Tools;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
-use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Validator;
-use SimpleSoftwareIO\QrCode\Facades\QrCode;
 use Intervention\Image\Facades\Image;
+use SimpleSoftwareIO\QrCode\Facades\QrCode;
 
 class QRGeneratorController extends Controller
 {
@@ -23,13 +22,13 @@ class QRGeneratorController extends Controller
             'includeInstitutionalLogo' => 'boolean',
             'format' => 'in:png,svg,jpeg',
             'backgroundColor' => 'string|max:7',
-            'foregroundColor' => 'string|max:7'
+            'foregroundColor' => 'string|max:7',
         ]);
 
         if ($validator->fails()) {
             return response()->json([
                 'error' => 'Datos inválidos',
-                'details' => $validator->errors()
+                'details' => $validator->errors(),
             ], 422);
         }
 
@@ -59,7 +58,7 @@ class QRGeneratorController extends Controller
             // Handle different formats
             if ($format === 'svg') {
                 $qrContent = $qrCode->format('svg')->generate($text);
-                
+
                 if ($includeInstitutionalLogo) {
                     // For SVG with logo, we need to embed the logo into the SVG
                     $qrContent = $this->addLogoToSvg($qrContent);
@@ -71,7 +70,7 @@ class QRGeneratorController extends Controller
             } else {
                 // Generate PNG/JPEG
                 $qrContent = $qrCode->format('png')->generate($text);
-                
+
                 if ($includeInstitutionalLogo) {
                     $qrContent = $this->addLogoToQrCode($qrContent, $size);
                 }
@@ -89,15 +88,15 @@ class QRGeneratorController extends Controller
 
                 return response($image)
                     ->header('Content-Type', $contentType)
-                    ->header('Content-Disposition', 'inline; filename="' . $filename . '"');
+                    ->header('Content-Disposition', 'inline; filename="'.$filename.'"');
             }
 
         } catch (\Exception $e) {
-            \Log::error('QR Code generation error: ' . $e->getMessage());
-            
+            \Log::error('QR Code generation error: '.$e->getMessage());
+
             return response()->json([
                 'error' => 'Error generando el código QR',
-                'message' => 'Por favor intenta de nuevo más tarde.'
+                'message' => 'Por favor intenta de nuevo más tarde.',
             ], 500);
         }
     }
@@ -110,15 +109,15 @@ class QRGeneratorController extends Controller
         try {
             // Create image from QR code
             $qrImage = Image::make($qrContent);
-            
+
             // Path to institutional logo
             $logoPath = public_path('images/huv-logo.png');
-            
+
             // Check if logo exists, if not create a placeholder
-            if (!file_exists($logoPath)) {
+            if (! file_exists($logoPath)) {
                 // Create a simple placeholder logo
                 $logo = Image::canvas(60, 60, '#1e40af');
-                $logo->text('HUV', 30, 30, function($font) {
+                $logo->text('HUV', 30, 30, function ($font) {
                     $font->file(public_path('fonts/arial.ttf'));
                     $font->size(12);
                     $font->color('#ffffff');
@@ -128,25 +127,26 @@ class QRGeneratorController extends Controller
             } else {
                 $logo = Image::make($logoPath);
             }
-            
+
             // Calculate logo size (about 15% of QR code)
             $logoSize = intval($size * 0.15);
             $logo->resize($logoSize, $logoSize, function ($constraint) {
                 $constraint->aspectRatio();
                 $constraint->upsize();
             });
-            
+
             // Add white background circle behind logo for better visibility
             $logoWithBackground = Image::canvas($logoSize + 10, $logoSize + 10, '#ffffff');
             $logoWithBackground->insert($logo, 'center');
-            
+
             // Insert logo in the center of QR code
             $qrImage->insert($logoWithBackground, 'center');
-            
+
             return $qrImage->encode('png');
-            
+
         } catch (\Exception $e) {
-            \Log::error('Logo addition error: ' . $e->getMessage());
+            \Log::error('Logo addition error: '.$e->getMessage());
+
             // Return original QR code if logo addition fails
             return $qrContent;
         }
@@ -161,14 +161,15 @@ class QRGeneratorController extends Controller
             // Simple SVG logo insertion (basic implementation)
             $logoSvg = '<circle cx="50%" cy="50%" r="25" fill="#ffffff" stroke="#1e40af" stroke-width="2"/>
                        <text x="50%" y="50%" text-anchor="middle" dy=".3em" font-family="Arial" font-size="10" fill="#1e40af">HUV</text>';
-            
+
             // Insert logo before closing </svg> tag
-            $svgWithLogo = str_replace('</svg>', $logoSvg . '</svg>', $svgContent);
-            
+            $svgWithLogo = str_replace('</svg>', $logoSvg.'</svg>', $svgContent);
+
             return $svgWithLogo;
-            
+
         } catch (\Exception $e) {
-            \Log::error('SVG logo addition error: ' . $e->getMessage());
+            \Log::error('SVG logo addition error: '.$e->getMessage());
+
             return $svgContent;
         }
     }

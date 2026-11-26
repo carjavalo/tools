@@ -22,6 +22,7 @@ use App\Models\User;
 use App\Support\Sede;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia as Assert;
 
@@ -3220,18 +3221,41 @@ test('la pestaña Consultas viene apagada hasta asignarla al rol', function () {
         ->assertOk();
 });
 
-test('la consulta sin filtros trae todas las radicaciones, sin el tope del informe', function () {
+test('la consulta sin filtros se corta en pantalla y avisa, pero el Excel la trae completa', function () {
     $admin = User::factory()->create(['rol' => User::SUPER_ADMIN]);
-    foreach (range(1, 2005) as $i) {
-        RadicarCaso::create(['Ndocumento' => (string) (900000 + $i), 'estRad' => '1']);
+
+    // Cinco más que el tope de la consulta (5000). Se insertan en bloque y no
+    // una por una: cinco mil creaciones con Eloquent harían larga la suite.
+    $filas = [];
+    foreach (range(1, 5005) as $i) {
+        $filas[] = [
+            'Ndocumento' => (string) (900000 + $i),
+            'estRad' => '1',
+            'created_at' => '2026-09-15 08:00:00',
+            'updated_at' => '2026-09-15 08:00:00',
+        ];
+    }
+    foreach (array_chunk($filas, 500) as $lote) {
+        DB::table((new RadicarCaso)->getTable())->insert($lote);
     }
 
-    $respuesta = $this->actingAs($admin)
+    // Antes la consulta no llevaba tope, porque trae una sola fila por
+    // radicación. Con las de varios meses son miles de filas armadas en
+    // memoria y un JSON de megas: la petición se quedaba sin tiempo y la
+    // pestaña respondía 500 en producción.
+    $pantalla = $this->actingAs($admin)
         ->getJson('/tools/radicar-solicitud/consulta')
         ->assertOk();
 
-    expect(collect($respuesta->json('rows'))->pluck('codrad')->unique())->toHaveCount(2005)
-        ->and($respuesta->json('truncado'))->toBeFalse();
+    expect(collect($pantalla->json('rows'))->pluck('codrad')->unique())->toHaveCount(5000)
+        ->and($pantalla->json('truncado'))->toBeTrue();
+
+    $excel = $this->actingAs($admin)
+        ->getJson('/tools/radicar-solicitud/consulta?exportar=1')
+        ->assertOk();
+
+    expect(collect($excel->json('rows'))->pluck('codrad')->unique())->toHaveCount(5005)
+        ->and($excel->json('truncado'))->toBeFalse();
 });
 
 test('exportar el informe trae todas las radicaciones, sin el tope de la grilla', function () {

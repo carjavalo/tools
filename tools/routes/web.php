@@ -106,6 +106,22 @@ Route::prefix('tools')->name('tools.')->group(function () {
         // rige por la sub-vista "Grilla ver programados".
         Route::put('radicar-solicitud/programacion/{programacion}', [App\Http\Controllers\RadicarCasoController::class, 'actualizarProgramacion'])->name('radicar-solicitud.actualizar-programacion');
         Route::delete('radicar-solicitud/programacion/{programacion}', [App\Http\Controllers\RadicarCasoController::class, 'destroyProgramacion'])->name('radicar-solicitud.destroy-programacion');
+        // Columnas Firma Anestesia y Firma Prof de la grilla "Ver programados":
+        // abren el turno de firma (POST) y preguntan si ya firmaron (GET). Van
+        // bajo /firma/{id}/{tipo} —y no bajo /{caso}— por lo mismo que las dos
+        // anteriores: así el middleware las rige por la grilla de programados y
+        // no por los permisos de la radicación.
+        Route::post('radicar-solicitud/firma/{programacion}/{tipo}', [App\Http\Controllers\FirmaConsentimientoController::class, 'abrir'])->name('radicar-solicitud.firma-abrir');
+        Route::get('radicar-solicitud/firma/{programacion}/{tipo}', [App\Http\Controllers\FirmaConsentimientoController::class, 'estado'])->name('radicar-solicitud.firma-estado');
+        Route::get('radicar-solicitud/firma/{programacion}/{tipo}/imagen', [App\Http\Controllers\FirmaConsentimientoController::class, 'imagen'])->name('radicar-solicitud.firma-imagen');
+        // Poner las firmas dentro del PDF. Lo hace el navegador con pdf-lib,
+        // porque la librería de PHP no abre los PDF 1.5+ comprimidos en que
+        // vienen buena parte de los escaneos: aquí se le dice de qué paquete
+        // partir y qué firmas poner (GET), se le entrega ese PDF
+        // (/paquete-firma) y se recibe el resultado (POST).
+        Route::get('radicar-solicitud/firma/{programacion}', [App\Http\Controllers\FirmaConsentimientoController::class, 'estampado'])->name('radicar-solicitud.firma-estampado');
+        Route::post('radicar-solicitud/firma/{programacion}', [App\Http\Controllers\FirmaConsentimientoController::class, 'recibirEstampado'])->name('radicar-solicitud.firma-recibir');
+        Route::get('radicar-solicitud/paquete-firma/{programacion}', [App\Http\Controllers\FirmaConsentimientoController::class, 'paqueteBase'])->name('radicar-solicitud.paquete-firma');
         Route::post('radicar-solicitud/{caso}/seguimiento', [App\Http\Controllers\RadicarCasoController::class, 'aplicarModificacion'])->name('radicar-solicitud.seguimiento');
         Route::put('radicar-solicitud/{caso}', [App\Http\Controllers\RadicarCasoController::class, 'actualizarCaso'])->name('radicar-solicitud.actualizar-caso');
         Route::post('radicar-solicitud/{caso}/cotizaciones', [App\Http\Controllers\RadicarCasoController::class, 'guardarCotizaciones'])->name('radicar-solicitud.cotizaciones');
@@ -279,6 +295,23 @@ Route::prefix('tools')->name('tools.')->group(function () {
     Route::post('ocr-extract/extract', [App\Http\Controllers\OCRController::class, 'extract'])
         ->middleware('throttle:30,1')
         ->name('ocr-extract.extract');
+
+    // Firma del consentimiento informado: lo que abre el QR que se muestra en
+    // las columnas Firma Anestesia y Firma Prof de "Ver programados".
+    //
+    // Va fuera del grupo con sesión a propósito: quien firma es el
+    // anestesiólogo o el profesional desde su celular, y no tiene usuario en la
+    // aplicación. Lo único que autoriza es el token de 64 caracteres del
+    // enlace, que es de un solo uso y vence en horas. El límite por IP está
+    // para que ese token no se pueda adivinar a fuerza de intentos.
+    Route::get('firma-consentimiento/{token}', [App\Http\Controllers\FirmaConsentimientoController::class, 'formulario'])
+        ->where('token', '[A-Za-z0-9]{64}')
+        ->middleware('throttle:30,1')
+        ->name('firma-consentimiento.formulario');
+    Route::post('firma-consentimiento/{token}', [App\Http\Controllers\FirmaConsentimientoController::class, 'guardar'])
+        ->where('token', '[A-Za-z0-9]{64}')
+        ->middleware('throttle:20,1')
+        ->name('firma-consentimiento.guardar');
 
 });
 

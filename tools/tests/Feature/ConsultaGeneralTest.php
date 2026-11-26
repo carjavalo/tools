@@ -6,6 +6,7 @@ use App\Models\ProgramacionCaso;
 use App\Models\RadicarCaso;
 use App\Models\Role;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 
 const URL_CONSULTA_GENERAL = '/tools/radicar-solicitud/consulta-general';
 
@@ -146,4 +147,41 @@ test('consulta general sale deshabilitada para todos los roles hasta que el Supe
     // la tiene sin asignarla; el Super Admin sí.
     $this->actingAs($operador)->getJson(URL_CONSULTA_GENERAL)->assertForbidden();
     $this->actingAs($admin)->getJson(URL_CONSULTA_GENERAL)->assertOk();
+});
+
+test('en pantalla la consulta se corta por volumen y el Excel la trae completa', function () {
+    $admin = User::factory()->create();
+
+    // Una radicación más que el tope de la pantalla (5000). Con los meses de
+    // radicaciones de producción son miles: armarlas todas en memoria y
+    // mandarlas como un JSON de megas agotaba el tiempo de la petición y la
+    // consulta respondía 500.
+    $filas = [];
+    for ($i = 1; $i <= 5001; $i++) {
+        $filas[] = [
+            'Ndocumento' => (string) (900000 + $i),
+            'estRad' => '1',
+            'created_at' => '2026-09-15 08:00:00',
+            'updated_at' => '2026-09-15 08:00:00',
+        ];
+    }
+    foreach (array_chunk($filas, 500) as $lote) {
+        DB::table((new RadicarCaso)->getTable())->insert($lote);
+    }
+
+    $periodo = 'fechaInicial=2026-08-01&fechaFinal=2026-11-30';
+
+    $pantalla = $this->actingAs($admin)->getJson(URL_CONSULTA_GENERAL."?{$periodo}")->assertOk();
+
+    expect($pantalla->json('rows'))->toHaveCount(5000)
+        // La vista avisa que recortó: sin esto el informe se leería como si
+        // fuera todo lo que hay.
+        ->and($pantalla->json('truncado'))->toBeTrue();
+
+    // Exportar a Excel sí trae el universo completo: es el camino que ofrece
+    // el aviso, y para eso se le amplían tiempo y memoria.
+    $excel = $this->actingAs($admin)->getJson(URL_CONSULTA_GENERAL."?{$periodo}&exportar=1")->assertOk();
+
+    expect($excel->json('rows'))->toHaveCount(5001)
+        ->and($excel->json('truncado'))->toBeFalse();
 });

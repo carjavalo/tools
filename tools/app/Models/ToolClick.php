@@ -2,9 +2,9 @@
 
 namespace App\Models;
 
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
-use Carbon\Carbon;
 
 class ToolClick extends Model
 {
@@ -28,7 +28,8 @@ class ToolClick extends Model
 
     /**
      * Obtener herramientas populares (últimas 24 horas)
-     * @param int $threshold Cantidad mínima de clics para considerar popular
+     *
+     * @param  int  $threshold  Cantidad mínima de clics para considerar popular
      * @return array Array de tool_ids populares
      */
     public static function getPopularTools(int $threshold = 5): array
@@ -63,7 +64,7 @@ class ToolClick extends Model
     public static function cleanOldClicks(): int
     {
         $thirtyDaysAgo = Carbon::now()->subDays(30);
-        
+
         return self::where('created_at', '<', $thirtyDaysAgo)->delete();
     }
 }

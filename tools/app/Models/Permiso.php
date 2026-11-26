@@ -99,6 +99,14 @@ class Permiso extends Model
         ['key' => 'radicar-solicitud-ver-programados-hemo', 'titulo' => 'Botón Ver programados Hemo (Formulario Aplicar Modificaciones Hemo)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver', 'editar', 'borrar']],
         ['key' => 'radicar-solicitud-ver-programados-cvascular', 'titulo' => 'Botón Ver prog Cvascular (Formulario Aplicar Modificaciones Cvascular)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver', 'editar', 'borrar']],
         ['key' => 'radicar-solicitud-ver-programados-endo', 'titulo' => 'Botón Ver prog Endoscopia (Formulario Aplicar Modificaciones Endoscopia)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver', 'editar', 'borrar']],
+        // Columnas Firma Anestesia y Firma Prof de las grillas "Ver
+        // programados" (las cuatro): el QR con el que el anestesiólogo o el
+        // profesional firman el consentimiento desde su celular y la firma
+        // queda dentro del PDF del paquete. Vienen apagadas: hacen cambiar un
+        // documento clínico, así que hay que asignarlas expresamente. Sin
+        // asignar, la columna ni siquiera se muestra.
+        ['key' => 'radicar-solicitud-firma-anestesia', 'titulo' => 'Columna Firma Anestesia (Grillas Ver programados)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        ['key' => 'radicar-solicitud-firma-profesional', 'titulo' => 'Columna Firma Prof (Grillas Ver programados)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
         // Botón "Subir paquete" del formulario Aplicar Modificaciones: deja
         // subir o reemplazar el PDF del paquete de un caso ya radicado (el
         // mismo de Nueva Radicación / Radicado Hospitalario). Viene apagado.
@@ -154,6 +162,8 @@ class Permiso extends Model
         'radicar-solicitud-seguimiento-cvascular',
         'radicar-solicitud-ver-programados-endo',
         'radicar-solicitud-seguimiento-endo',
+        'radicar-solicitud-firma-anestesia',
+        'radicar-solicitud-firma-profesional',
         'radicar-solicitud-seguimiento-espe-programa',
         'radicar-solicitud-subir-paquete',
         'radicar-solicitud-sin-paquete',

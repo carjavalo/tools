@@ -130,7 +130,7 @@ class AsignacionEstadosController extends Controller
     /**
      * Sincronizar ambas relaciones de estados del rol.
      *
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
      */
     private function sync(Role $role, array $data): void
     {

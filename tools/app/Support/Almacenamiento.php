@@ -111,6 +111,33 @@ class Almacenamiento
     }
 
     /**
+     * Contenido completo de un archivo, para el código que necesita el archivo
+     * en memoria y no entregárselo al navegador (reescribir un PDF para
+     * estamparle una firma, por ejemplo).
+     *
+     * Devuelve null —y no lanza— cuando el archivo no está o el disco falla:
+     * quien llama decide qué decirle al usuario.
+     */
+    public static function contenido(?string $ruta): ?string
+    {
+        if ($ruta === null || $ruta === '') {
+            return null;
+        }
+
+        try {
+            return self::disco()->get($ruta);
+        } catch (\Throwable $e) {
+            Log::warning('No se pudo leer el archivo del almacenamiento', [
+                'ruta' => $ruta,
+                'disco' => self::nombreDisco(),
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+    }
+
+    /**
      * Borra un archivo del disco. Nunca interrumpe el flujo que la llama:
      * un objeto huérfano en el bucket es un problema menor que dejar a medias
      * la operación de negocio que estaba en curso.

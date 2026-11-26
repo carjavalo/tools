@@ -70,6 +70,32 @@ class CheckPermisoVista
             // También autoriza el botón "Ver programados" de la grilla a la que
             // pertenece la programación (cirugía, Hemo, Cvascular o Endo), si tiene
             // asignada la misma acción.
+            // Columnas Firma Anestesia y Firma Prof de las grillas "Ver
+            // programados": el QR de la firma, la imagen del trazo y el PDF
+            // que el navegador rehace con las firmas puestas.
+            //
+            // Cada columna se rige por su propia sub-vista, que hay que
+            // asignar expresamente: estas acciones cambian un documento
+            // clínico y no se reparten solas. Las rutas que no dicen de qué
+            // firma se trata —las que rehacen el paquete— las abre cualquiera
+            // de las dos.
+            if ($sub === 'firma') {
+                $tipo = $request->segment(5);
+                $vistas = match ($tipo) {
+                    'anestesia' => ['radicar-solicitud-firma-anestesia'],
+                    'profesional' => ['radicar-solicitud-firma-profesional'],
+                    default => ['radicar-solicitud-firma-anestesia', 'radicar-solicitud-firma-profesional'],
+                };
+
+                $permitido = collect($vistas)->contains(fn (string $v) => $this->asignada($role->id, $v));
+
+                if (! $permitido) {
+                    return $this->denegar($request, 'ver');
+                }
+
+                return $next($request);
+            }
+
             if ($sub === 'programacion') {
                 $accionGrilla = $request->isMethod('DELETE') ? 'borrar' : 'editar';
                 $permisoGrilla = Permiso::where('role_id', $role->id)

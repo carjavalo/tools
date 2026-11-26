@@ -1,0 +1,322 @@
+import {
+    PDFDocument,
+    PDFFont,
+    PDFImage,
+    PDFPage,
+    StandardFonts,
+    rgb,
+} from 'pdf-lib';
+
+/**
+ * Escribe las firmas del consentimiento informado dentro del paquete PDF de
+ * una radicación.
+ *
+ * El dibujo se hace aquí, en el navegador, y no en el servidor, por la misma
+ * razón por la que ya se unen aquí los paquetes: la librería de PHP que
+ * reescribe PDF (FPDI, versión libre) no abre los PDF 1.5+ con tablas de
+ * referencias comprimidas, y así viene buena parte de los escaneos del
+ * hospital. pdf-lib sí los abre.
+ *
+ * El servidor dice dónde va cada cosa —en qué página y en qué punto— y aquí
+ * solo se pinta. Las coordenadas van en puntos del PDF con el origen abajo a
+ * la izquierda, que es el sistema de pdf-lib, así que entran tal cual.
+ *
+ * El paquete se rehace siempre desde el original y se vuelven a poner TODAS
+ * las firmas vigentes. Es lo que permite repetir una firma: tapar la anterior
+ * con un rectángulo la escondería, pero su texto seguiría dentro del PDF y
+ * cualquiera lo leería al copiar el documento.
+ */
+
+/** Un punto del PDF: x e y en puntos, con el origen abajo a la izquierda. */
+export type PuntoPdf = [number, number];
+
+/** Dónde va un bloque de firma dentro del paquete. */
+export interface UbicacionBloque {
+    pagina: number;
+    /**
+     * Posición de cada etiqueta impresa ("Nombre :", "Documento de
+     * Identidad:", "Firma del …"), o null si no se encontró.
+     */
+    nombre?: PuntoPdf | null;
+    documento?: PuntoPdf | null;
+    firma?: PuntoPdf | null;
+    /** Línea base del texto que sigue debajo de la firma, si se conoce. */
+    piso?: number | null;
+    /**
+     * true cuando alguien señaló los puntos sobre la imagen de la página: son
+     * el sitio exacto donde escribir y no el comienzo de una etiqueta impresa.
+     */
+    manual?: boolean;
+}
+
+export interface FirmaParaEstampar {
+    tipo: 'anestesia' | 'profesional';
+    /** Quién firma, tal como lo dice el consentimiento. */
+    rotulo: string;
+    nombre: string;
+    documento: string;
+    /** 'dd/mm/aaaa hh:mm'. */
+    fecha: string;
+    /** PNG del trazo, tal como lo dibujó quien firmó. */
+    imagen: ArrayBuffer;
+    ubicacion: UbicacionBloque;
+}
+
+/** Separación entre el inicio de la etiqueta y el valor que se escribe (pt). */
+const SANGRIA_VALOR = 135;
+
+/** Alto máximo, mínimo y ancho máximo de la firma dibujada (pt). */
+const ALTO_FIRMA = 40;
+const ALTO_FIRMA_MINIMO = 16;
+const ANCHO_FIRMA = 170;
+
+/**
+ * Alto máximo cuando el punto lo señaló alguien sobre la imagen de la página.
+ *
+ * Es menor que el de un bloque encontrado por texto: allí se sabe dónde empieza
+ * el párrafo de abajo y la firma puede crecer hasta él, mientras que el clic
+ * solo dice dónde se apoya. Con los 40 pt del otro caso la firma subía dos
+ * renglones del formato y se montaba sobre la etiqueta impresa encima.
+ */
+const ALTO_FIRMA_MANUAL = 24;
+
+/**
+ * Aire que se deja sobre la línea base del texto que va debajo de la firma: de
+ * esa línea solo se conoce dónde se apoya, y sus mayúsculas y tildes suben por
+ * encima.
+ */
+const HOLGURA_LINEA = 10;
+
+const TAM_TEXTO = 9;
+const TAM_LEYENDA = 6;
+
+/**
+ * Deja el texto en lo que sabe escribir la fuente estándar (WinAnsi). Un
+ * carácter fuera de esa tabla hace fallar a pdf-lib, y un nombre propio no
+ * puede tumbar la firma de un consentimiento.
+ */
+function soloWinAnsi(texto: string): string {
+    return texto
+        .normalize('NFC')
+        .replace(/[‘’]/g, "'")
+        .replace(/[“”]/g, '"')
+        .replace(/[–—]/g, '-')
+        .split('')
+        .filter((c) => {
+            const n = c.charCodeAt(0);
+            return n >= 32 && n <= 255 && n !== 127;
+        })
+        .join('');
+}
+
+/** Medidas con que se dibuja la firma, conservando la proporción del trazo. */
+function escalar(
+    png: PDFImage,
+    anchoMaximo: number,
+    altoMaximo: number,
+): { ancho: number; alto: number } {
+    const escala = Math.min(
+        anchoMaximo / Math.max(png.width, 1),
+        altoMaximo / Math.max(png.height, 1),
+    );
+
+    return { ancho: png.width * escala, alto: png.height * escala };
+}
+
+/**
+ * Recuadro de firma completo, con sus rótulos, al pie de la página. Es la
+ * salida cuando no se sabe dónde encajan los datos: el consentimiento vino
+ * escaneado y nadie señaló los puntos.
+ */
+function dibujarRecuadro(
+    pagina: PDFPage,
+    firma: FirmaParaEstampar,
+    png: PDFImage,
+    fuente: PDFFont,
+    negrita: PDFFont,
+): void {
+    const { width: ancho, height: alto } = pagina.getSize();
+    const anchoCaja = Math.min(470, ancho - 60);
+    const altoCaja = 104;
+    const x = (ancho - anchoCaja) / 2;
+    // En pdf-lib la Y crece hacia arriba, así que esta es la base del recuadro:
+    // 46 puntos sobre el borde inferior, o lo que quepa en una página pequeña.
+    const y = Math.max(10, Math.min(46, alto - altoCaja - 10));
+
+    pagina.drawRectangle({
+        x,
+        y,
+        width: anchoCaja,
+        height: altoCaja,
+        color: rgb(1, 1, 1),
+        borderColor: rgb(0.23, 0.23, 0.23),
+        borderWidth: 0.7,
+    });
+
+    // Las líneas se sitúan por su distancia al borde superior del recuadro,
+    // que es como se lee el bloque, y de ahí se pasa a la Y de pdf-lib.
+    const escribir = (
+        texto: string,
+        desdeArriba: number,
+        tipografia = fuente,
+        tam = TAM_TEXTO,
+    ) =>
+        pagina.drawText(soloWinAnsi(texto), {
+            x: x + 8,
+            y: y + altoCaja - desdeArriba,
+            size: tam,
+            font: tipografia,
+            color: rgb(0, 0, 0),
+        });
+
+    escribir(firma.rotulo.toUpperCase(), 14, negrita, 8);
+    escribir(`Nombre: ${firma.nombre}`, 31);
+    escribir(`Documento de Identidad: ${firma.documento}`, 45);
+    escribir('Firma:', 59);
+
+    // La firma va debajo de la línea "Firma:" y por encima de la leyenda del
+    // pie, que queda a 99 puntos del borde superior del recuadro.
+    const medidas = escalar(png, anchoCaja - 70, 33);
+    pagina.drawImage(png, {
+        x: x + 50,
+        y: y + altoCaja - 59 - medidas.alto,
+        width: medidas.ancho,
+        height: medidas.alto,
+    });
+
+    pagina.drawText(soloWinAnsi(`Firmado digitalmente el ${firma.fecha}`), {
+        x: x + 8,
+        y: y + 5,
+        size: TAM_LEYENDA,
+        font: fuente,
+        color: rgb(0.43, 0.43, 0.43),
+    });
+}
+
+/** Escribe una firma en la página que le corresponde. */
+function dibujar(
+    pagina: PDFPage,
+    firma: FirmaParaEstampar,
+    png: PDFImage,
+    fuente: PDFFont,
+    negrita: PDFFont,
+): void {
+    const { nombre, documento, firma: puntoFirma, manual } = firma.ubicacion;
+
+    // Sin ninguna coordenada no hay bloque que llenar: recuadro completo.
+    if (!nombre && !documento && !puntoFirma) {
+        dibujarRecuadro(pagina, firma, png, fuente, negrita);
+        return;
+    }
+
+    const { width: ancho } = pagina.getSize();
+    // Señalados a mano, los puntos son el sitio exacto donde escribir; leídos
+    // del texto, son el comienzo de una etiqueta impresa y hay que correrse a
+    // su derecha para no escribir encima.
+    const sangria = (x: number) =>
+        manual ? x : Math.min(x + SANGRIA_VALOR, Math.max(x + 40, ancho - 170));
+
+    for (const [punto, valor] of [
+        [nombre, firma.nombre],
+        [documento, firma.documento],
+    ] as const) {
+        if (!punto || !valor) continue;
+        pagina.drawText(soloWinAnsi(valor), {
+            x: sangria(punto[0]),
+            y: punto[1],
+            size: TAM_TEXTO,
+            font: fuente,
+            color: rgb(0, 0, 0),
+        });
+    }
+
+    if (!puntoFirma) return;
+
+    const [xFirma, yEtiqueta] = puntoFirma;
+    const alto = manual ? ALTO_FIRMA_MANUAL : ALTO_FIRMA;
+    // Señalada a mano, la marca es donde se apoya la firma; leída del texto,
+    // es la línea base de su etiqueta y la firma va debajo.
+    const techo = manual ? yEtiqueta + alto : yEtiqueta - 4;
+    const libre =
+        firma.ubicacion.piso != null
+            ? Math.max(0, techo - firma.ubicacion.piso - HOLGURA_LINEA)
+            : alto;
+    const altoFirma = Math.max(ALTO_FIRMA_MINIMO, Math.min(alto, libre));
+
+    const medidas = escalar(png, ANCHO_FIRMA, altoFirma);
+    const abajo = techo - altoFirma;
+
+    pagina.drawImage(png, {
+        x: xFirma,
+        y: abajo,
+        width: medidas.ancho,
+        height: medidas.alto,
+    });
+
+    // La leyenda va pegada a la firma, a su derecha. Señalado a mano, el punto
+    // es la línea sobre la que se firma y la leyenda se apoya en ella como lo
+    // haría una anotación a mano; encontrado por texto, se centra en la banda
+    // de la firma, que es espacio libre del formato.
+    pagina.drawText(soloWinAnsi(`Firmado digitalmente el ${firma.fecha}`), {
+        x: xFirma + medidas.ancho + 10,
+        y: manual ? abajo + 1 : abajo + altoFirma / 2 - 2,
+        size: TAM_LEYENDA,
+        font: fuente,
+        color: rgb(0.43, 0.43, 0.43),
+    });
+}
+
+/** Error con un mensaje que se le puede mostrar al usuario tal cual. */
+export class ErrorEstampado extends Error {}
+
+/**
+ * Devuelve el paquete con todas las firmas puestas.
+ *
+ * @param base    Bytes del paquete ORIGINAL, sin ninguna firma encima.
+ * @param firmas  Todas las firmas vigentes, cada una con su ubicación.
+ */
+export async function estamparConsentimientos(
+    base: ArrayBuffer,
+    firmas: FirmaParaEstampar[],
+): Promise<Uint8Array> {
+    let pdf: PDFDocument;
+    try {
+        pdf = await PDFDocument.load(base, { ignoreEncryption: true });
+    } catch {
+        throw new ErrorEstampado(
+            'No se pudo abrir el PDF del paquete: puede estar dañado.',
+        );
+    }
+
+    if (pdf.isEncrypted) {
+        throw new ErrorEstampado(
+            'El paquete está protegido con contraseña. Quítele la protección para poder firmarlo.',
+        );
+    }
+
+    const fuente = await pdf.embedFont(StandardFonts.Helvetica);
+    const negrita = await pdf.embedFont(StandardFonts.HelveticaBold);
+    const paginas = pdf.getPages();
+
+    for (const firma of firmas) {
+        const indice = firma.ubicacion.pagina - 1;
+        if (indice < 0 || indice >= paginas.length) {
+            throw new ErrorEstampado(
+                `El paquete ya no tiene la página ${firma.ubicacion.pagina}, donde iba la firma de ${firma.rotulo.toLowerCase()}.`,
+            );
+        }
+
+        let png: PDFImage;
+        try {
+            png = await pdf.embedPng(firma.imagen);
+        } catch {
+            throw new ErrorEstampado(
+                'No se pudo leer la imagen de la firma. Pida que la firmen de nuevo.',
+            );
+        }
+
+        dibujar(paginas[indice], firma, png, fuente, negrita);
+    }
+
+    return pdf.save();
+}

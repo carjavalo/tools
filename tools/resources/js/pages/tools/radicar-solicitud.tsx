@@ -1,3 +1,4 @@
+import type { UbicacionFirma } from '@/components/UbicadorFirmaPdf';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -52,6 +53,8 @@ import {
     PackageX,
     Pencil,
     Plus,
+    QrCode,
+    RefreshCw,
     Save,
     Search,
     Trash2,
@@ -62,11 +65,17 @@ import {
 import {
     FormEvent,
     ReactNode,
+    Suspense,
+    lazy,
     useEffect,
     useMemo,
     useRef,
     useState,
 } from 'react';
+
+// Señalar la firma sobre la página trae consigo pdf.js, que pesa. Se carga
+// solo cuando hace falta —paquetes escaneados— y no en cada visita a la vista.
+const UbicadorFirmaPdf = lazy(() => import('@/components/UbicadorFirmaPdf'));
 
 interface Option {
     id: number;
@@ -166,8 +175,62 @@ interface ProgramadoRow {
     quirofanoId: number | null;
     paqueteUrl: string | null;
     cotizaciones: { id: number; tercero: string; url: string }[];
+    // Estado de las columnas Firma Anestesia y Firma Prof. Siempre vienen las
+    // dos llaves, firmadas o no.
+    firmas: Record<TipoFirma, EstadoFirma>;
     observaciones: string;
 }
+
+/** Las dos firmas del consentimiento informado que se piden desde la grilla. */
+type TipoFirma = 'anestesia' | 'profesional';
+
+/** Cómo va una firma en el Excel de la grilla, donde no caben los botones. */
+const textoFirmaExcel = (f: EstadoFirma | undefined): string =>
+    f?.estado === 'firmada'
+        ? `${f.nombre ?? ''}${f.documento ? ` — ${f.documento}` : ''}${
+              f.firmadoAt ? ` (${f.firmadoAt})` : ''
+          }`.trim()
+        : f?.estado === 'pendiente'
+          ? 'Esperando firma'
+          : 'Sin firmar';
+
+/**
+ * Cómo va una de esas firmas: sin pedir (estado null), con un turno abierto
+ * esperando a que firmen, o ya firmada.
+ */
+interface EstadoFirma {
+    estado: 'pendiente' | 'firmada' | null;
+    nombre: string | null;
+    documento: string | null;
+    firmadoAt: string | null;
+    /**
+     * Si la firma ya está escrita dentro del PDF. Firmar y entrar al documento
+     * son dos pasos: el profesional firma desde su celular y el paquete lo
+     * rehace el navegador de quien mostró el QR.
+     */
+    estampada: boolean;
+}
+
+/** Título de cada columna de firma, a quién le toca y con qué permiso. */
+const FIRMAS: {
+    tipo: TipoFirma;
+    columna: string;
+    quien: string;
+    permiso: string;
+}[] = [
+    {
+        tipo: 'anestesia',
+        columna: 'Firma Anestesia',
+        quien: 'el anestesiólogo responsable del procedimiento anestésico',
+        permiso: 'radicar-solicitud-firma-anestesia',
+    },
+    {
+        tipo: 'profesional',
+        columna: 'Firma Prof',
+        quien: 'el profesional que realiza el procedimiento',
+        permiso: 'radicar-solicitud-firma-profesional',
+    },
+];
 
 /** Fila del modal "Rad sin Paquetes": radicación ambulatoria sin PDF. */
 interface SinPaqueteRow {
@@ -1098,6 +1161,8 @@ type ColProgramados =
     | 'fechaProgramacion'
     | 'quirofano'
     | 'paquete'
+    | 'firmaAnestesia'
+    | 'firmaProfesional'
     | 'cotizacion'
     | 'observaciones';
 
@@ -1113,6 +1178,12 @@ const valorOrdenProgramado = (
             return textoOrden(r.fechaProgramacionInput ?? r.fechaProgramacion);
         case 'paquete':
             return r.paqueteUrl ? 1 : null;
+        // Las firmadas van antes que las pendientes y estas antes que las que
+        // nadie ha pedido: así se ve de un vistazo qué falta por firmar.
+        case 'firmaAnestesia':
+            return textoOrden(r.firmas?.anestesia?.estado);
+        case 'firmaProfesional':
+            return textoOrden(r.firmas?.profesional?.estado);
         case 'cotizacion':
             return textoOrden(
                 r.cotizaciones.map((c) => c.tercero || 'Ver PDF').join(', '),
@@ -1313,6 +1384,93 @@ const valorOrdenHistorial = (
             return textoOrden(c[col]);
     }
 };
+
+/**
+ * Celda de las columnas Firma Anestesia y Firma Prof.
+ *
+ * Muestra quién firmó y cuándo, o el botón que abre el QR para que firme. Sin
+ * paquete PDF no hay consentimiento donde estampar la firma, así que ahí el
+ * botón no se ofrece.
+ */
+function CeldaFirma({
+    firma,
+    hayPaquete,
+    quien,
+    onFirmar,
+}: {
+    firma: EstadoFirma | undefined;
+    hayPaquete: boolean;
+    quien: string;
+    onFirmar: () => void;
+}) {
+    if (!hayPaquete) {
+        return (
+            <span
+                title="La radicación no tiene paquete PDF: no hay consentimiento que firmar"
+                className="text-muted-foreground"
+            >
+                —
+            </span>
+        );
+    }
+
+    if (firma?.estado === 'firmada') {
+        return (
+            <div className="flex flex-col items-start gap-0.5">
+                {firma.estampada ? (
+                    <span className="inline-flex items-center gap-1 font-medium text-green-700 dark:text-green-400">
+                        <CheckCircle2 className="size-4 shrink-0" />
+                        Firmado
+                    </span>
+                ) : (
+                    // Firmó, pero el PDF todavía no lo tiene: el documento se
+                    // rehace desde esta pantalla y puede haber quedado a medias.
+                    <button
+                        type="button"
+                        onClick={onFirmar}
+                        title="La firma está dada pero aún no está dentro del PDF. Clic para terminarlo."
+                        className="inline-flex items-center gap-1 font-medium text-amber-700 hover:underline dark:text-amber-400"
+                    >
+                        <AlertTriangle className="size-4 shrink-0" />
+                        Falta aplicar al PDF
+                    </button>
+                )}
+                <span className="text-xs text-muted-foreground">
+                    {firma.nombre}
+                </span>
+                {firma.firmadoAt && (
+                    <span className="text-xs text-muted-foreground">
+                        {firma.firmadoAt}
+                    </span>
+                )}
+                <button
+                    type="button"
+                    onClick={onFirmar}
+                    title={`Volver a generar el QR para que ${quien} firme de nuevo`}
+                    className="text-xs text-[#2d3e83] hover:underline dark:text-white"
+                >
+                    Volver a firmar
+                </button>
+            </div>
+        );
+    }
+
+    return (
+        <button
+            type="button"
+            onClick={onFirmar}
+            title={`Mostrar el QR para que ${quien} firme el consentimiento`}
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors hover:bg-muted ${
+                firma?.estado === 'pendiente'
+                    ? 'border-amber-300 text-amber-700 dark:text-amber-400'
+                    : 'text-[#2d3e83] dark:text-white'
+            }`}
+        >
+            <QrCode className="size-3.5 shrink-0" />
+            {firma?.estado === 'pendiente' ? 'Esperando firma' : 'Firmar'}
+        </button>
+    );
+}
 
 /**
  * Encabezado de grilla que ordena al hacer clic: ascendente → descendente →
@@ -2336,6 +2494,31 @@ export default function RadicarSolicitud({
     );
     const [progBorrando, setProgBorrando] = useState(false);
     const [progBorrarError, setProgBorrarError] = useState<string | null>(null);
+    // Firma del consentimiento (columnas Firma Anestesia y Firma Prof): el
+    // modal con el QR que abre quien firma desde su celular.
+    const [firmaRow, setFirmaRow] = useState<ProgramadoRow | null>(null);
+    const [firmaTipo, setFirmaTipo] = useState<TipoFirma>('anestesia');
+    const [firmaCargando, setFirmaCargando] = useState(false);
+    const [firmaError, setFirmaError] = useState<string | null>(null);
+    const [firmaUrl, setFirmaUrl] = useState<string | null>(null);
+    const [firmaQr, setFirmaQr] = useState<string | null>(null);
+    const [firmaExpira, setFirmaExpira] = useState<string | null>(null);
+    const [firmaHecha, setFirmaHecha] = useState<EstadoFirma | null>(null);
+    // En qué va el escrito de las firmas dentro del PDF (null = no está en
+    // ello). Se hace aquí, en el navegador, y puede tardar en un paquete
+    // grande, así que se le cuenta al usuario.
+    const [firmaEstampando, setFirmaEstampando] = useState<string | null>(null);
+    const [firmaCopiada, setFirmaCopiada] = useState(false);
+    // Cuando el consentimiento viene escaneado no hay texto que buscar y hay
+    // que preguntar en qué página está el bloque de firma. Es un paso normal
+    // del trámite, no una falla: va en su propio aviso y no en el de error.
+    const [firmaPidePagina, setFirmaPidePagina] = useState(false);
+    const [firmaAviso, setFirmaAviso] = useState<string | null>(null);
+    const [firmaPagina, setFirmaPagina] = useState('');
+    const [firmaPaginasPaquete, setFirmaPaginasPaquete] = useState(0);
+    // Página por la que abrir el visor: la que diga el servidor, que sabe
+    // dónde se señaló la última vez.
+    const [firmaPaginaSugerida, setFirmaPaginaSugerida] = useState(1);
     // Modificar radicado (botón del Historial)
     const [modifOpen, setModifOpen] = useState(false);
     const [modifSaving, setModifSaving] = useState(false);
@@ -3522,6 +3705,319 @@ export default function RadicarSolicitud({
             .finally(() => setProgBorrando(false));
     };
 
+    // Abre el modal de una de las columnas de firma.
+    //
+    // Si la firma ya está dada pero todavía no entró al PDF —cerraron la
+    // pantalla antes de que terminara— no se pide una firma nueva: se termina
+    // de escribir la que ya hay. En los demás casos nace un turno nuevo, de
+    // modo que un QR que quedó en pantalla de alguien más deja de servir.
+    const abrirFirma = (r: ProgramadoRow, tipo: TipoFirma) => {
+        setFirmaRow(r);
+        setFirmaTipo(tipo);
+        setFirmaError(null);
+        setFirmaUrl(null);
+        setFirmaQr(null);
+        setFirmaExpira(null);
+        setFirmaCopiada(false);
+        setFirmaHecha(null);
+        setFirmaPidePagina(false);
+        setFirmaAviso(null);
+        setFirmaPagina('');
+        setFirmaPaginasPaquete(0);
+        setFirmaPaginaSugerida(1);
+
+        const firma = r.firmas?.[tipo];
+        if (firma?.estado === 'firmada' && !firma.estampada) {
+            aplicarFirmasAlPdf(r, tipo, firma);
+            return;
+        }
+
+        pedirTurnoFirma(r, tipo, {});
+    };
+
+    /**
+     * Escribe dentro del paquete PDF las firmas que ya están dadas.
+     *
+     * El dibujo se hace aquí, en el navegador, y no en el servidor: la
+     * librería de PHP que reescribe PDF no abre los PDF 1.5+ con referencias
+     * comprimidas, que es como viene buena parte de los escaneos del hospital.
+     * pdf-lib sí los abre, y es la misma librería con la que ya se unen los
+     * paquetes al anexar documentos.
+     *
+     * Se parte siempre del paquete original y se vuelven a poner todas las
+     * firmas vigentes: así, repetir una firma borra de verdad la anterior en
+     * lugar de taparla.
+     */
+    const aplicarFirmasAlPdf = async (
+        r: ProgramadoRow,
+        tipo: TipoFirma,
+        firma: EstadoFirma,
+    ) => {
+        setFirmaEstampando('Preparando el documento…');
+        setFirmaError(null);
+        try {
+            const res = await fetch(`/tools/radicar-solicitud/firma/${r.id}`, {
+                headers: { Accept: 'application/json' },
+            });
+            if (!res.ok) {
+                setFirmaError(await mensajeDeError(res));
+                return;
+            }
+            const datos = await res.json();
+            if (!datos.firmas?.length) {
+                setFirmaError('No hay firmas que aplicar a este paquete.');
+                return;
+            }
+
+            setFirmaEstampando('Descargando el paquete…');
+            const base = await fetch(datos.base);
+            if (!base.ok) {
+                setFirmaError(
+                    `No se pudo leer el PDF del paquete: ${await mensajeDeError(base)}`,
+                );
+                return;
+            }
+            const bytesBase = await base.arrayBuffer();
+
+            const firmas = await Promise.all(
+                datos.firmas.map(
+                    async (f: {
+                        id: number;
+                        imagen: string;
+                        [k: string]: unknown;
+                    }) => ({
+                        ...f,
+                        imagen: await (await fetch(f.imagen)).arrayBuffer(),
+                    }),
+                ),
+            );
+
+            setFirmaEstampando('Escribiendo las firmas…');
+            const { estamparConsentimientos, ErrorEstampado } = await import(
+                '@/lib/estampar-consentimiento'
+            );
+
+            let pdf: Uint8Array;
+            try {
+                pdf = await estamparConsentimientos(bytesBase, firmas);
+            } catch (e) {
+                setFirmaError(
+                    e instanceof ErrorEstampado
+                        ? e.message
+                        : 'No fue posible escribir las firmas en el PDF.',
+                );
+                return;
+            }
+
+            setFirmaEstampando('Guardando el paquete firmado…');
+            const cuerpo = new FormData();
+            // El cast es solo de tipos (TS 5.7+ no acepta el Uint8Array de
+            // pdf-lib como BlobPart); evita copiar bytes de más.
+            cuerpo.append(
+                'paquete',
+                new File([pdf as BlobPart], 'paquete.pdf', {
+                    type: 'application/pdf',
+                }),
+            );
+            cuerpo.append('paquete_base', datos.paqueteActual);
+            datos.firmas.forEach((f: { id: number }) =>
+                cuerpo.append('firmas[]', String(f.id)),
+            );
+
+            const guardado = await fetch(
+                `/tools/radicar-solicitud/firma/${r.id}`,
+                {
+                    method: 'POST',
+                    headers: {
+                        Accept: 'application/json',
+                        'X-XSRF-TOKEN': getXsrfToken(),
+                    },
+                    body: cuerpo,
+                },
+            );
+
+            if (!guardado.ok) {
+                setFirmaError(await mensajeDeError(guardado));
+                return;
+            }
+
+            setFirmaHecha({ ...firma, estampada: true });
+            marcarFirmaEnGrilla(r.codrad, tipo, { ...firma, estampada: true });
+        } catch {
+            setFirmaError(
+                'No fue posible escribir las firmas en el PDF. Revise su conexión e intente de nuevo.',
+            );
+        } finally {
+            setFirmaEstampando(null);
+        }
+    };
+
+    // Deja la grilla al día sin volver a pedirla entera.
+    const marcarFirmaEnGrilla = (
+        codrad: number,
+        tipo: TipoFirma,
+        estado: EstadoFirma,
+    ) =>
+        setProgramadosRows((rows) =>
+            rows.map((f) =>
+                f.codrad === codrad
+                    ? { ...f, firmas: { ...f.firmas, [tipo]: estado } }
+                    : f,
+            ),
+        );
+
+    const pedirTurnoFirma = async (
+        r: ProgramadoRow,
+        tipo: TipoFirma,
+        donde: { pagina_manual?: number | null; ubicacion?: UbicacionFirma },
+    ) => {
+        setFirmaCargando(true);
+        setFirmaError(null);
+        try {
+            const res = await fetch(
+                `/tools/radicar-solicitud/firma/${r.id}/${tipo}`,
+                {
+                    method: 'POST',
+                    headers: {
+                        Accept: 'application/json',
+                        'Content-Type': 'application/json',
+                        'X-XSRF-TOKEN': getXsrfToken(),
+                    },
+                    body: JSON.stringify(donde),
+                },
+            );
+
+            const d = await res.json().catch(() => null);
+
+            if (!res.ok) {
+                setFirmaError(d?.message ?? (await mensajeDeError(res)));
+                return;
+            }
+
+            // El paquete vino escaneado: no hay texto donde buscar el bloque
+            // de firma, así que hay que señalarlo sobre la imagen de la hoja.
+            // No es un error —es como llega la mayoría de los paquetes—, de
+            // modo que se muestra como la indicación que es.
+            if (d?.requiereUbicacion) {
+                setFirmaPidePagina(true);
+                setFirmaAviso(d.message ?? null);
+                setFirmaPaginasPaquete(Number(d.paginasPaquete) || 0);
+                setFirmaPaginaSugerida(
+                    Math.max(1, Number(d.paginaSugerida) || 1),
+                );
+                setFirmaUrl(null);
+                setFirmaQr(null);
+                return;
+            }
+
+            setFirmaPidePagina(false);
+            setFirmaAviso(null);
+            setFirmaUrl(d.url);
+            setFirmaExpira(d.expiraAt);
+            setFirmaQr(d.url ? await generarQr(d.url) : null);
+            // Por si hay que volver a señalar: el visor abre en la página
+            // donde quedó esta firma, no en la aproximada del formato.
+            if (d.pagina) setFirmaPaginaSugerida(Number(d.pagina));
+        } catch {
+            setFirmaError('No fue posible generar el código QR.');
+        } finally {
+            setFirmaCargando(false);
+        }
+    };
+
+    /**
+     * Vuelve a abrir el visor para señalar dónde va la firma, aunque ya se
+     * haya señalado antes.
+     *
+     * Hace falta porque lo señalado se guarda y se reutiliza en cada QR de ese
+     * caso: sin esto, un punto marcado en el sitio equivocado se quedaba así y
+     * la única salida era borrar la programación y volver a crearla.
+     */
+    const reubicarFirma = () => {
+        setFirmaError(null);
+        setFirmaUrl(null);
+        setFirmaQr(null);
+        setFirmaAviso(
+            'Señale otra vez sobre la hoja dónde van el nombre, el documento y la firma. Lo que marque reemplaza lo anterior y se usa de aquí en adelante para este caso.',
+        );
+        setFirmaPidePagina(true);
+    };
+
+    // El QR se dibuja en el navegador y la librería se carga solo al abrir el
+    // modal, para no engordar la vista con algo que casi nunca se usa.
+    const generarQr = async (url: string) => {
+        const QRCode = (await import('qrcode')).default;
+        return QRCode.toDataURL(url, {
+            width: 320,
+            margin: 1,
+            errorCorrectionLevel: 'M',
+        });
+    };
+
+    const copiarEnlaceFirma = async () => {
+        if (!firmaUrl) return;
+        try {
+            await navigator.clipboard.writeText(firmaUrl);
+            setFirmaCopiada(true);
+            window.setTimeout(() => setFirmaCopiada(false), 2500);
+        } catch {
+            setFirmaError(
+                'El navegador no dejó copiar el enlace. Selecciónelo y cópielo a mano.',
+            );
+        }
+    };
+
+    // Mientras el QR está en pantalla se pregunta cada pocos segundos si ya
+    // firmaron: quien atiende la grilla ve el resultado sin recargar nada.
+    useEffect(() => {
+        if (!firmaRow || !firmaUrl || firmaHecha) return;
+
+        const fila = firmaRow;
+        const tipo = firmaTipo;
+        let vivo = true;
+
+        const preguntar = async () => {
+            try {
+                const res = await fetch(
+                    `/tools/radicar-solicitud/firma/${fila.id}/${tipo}`,
+                    { headers: { Accept: 'application/json' } },
+                );
+                if (!res.ok || !vivo) return;
+                const d = await res.json();
+                if (!vivo || d.estado !== 'firmada') return;
+
+                const firmada: EstadoFirma = {
+                    estado: 'firmada',
+                    nombre: d.nombre,
+                    documento: d.documento,
+                    firmadoAt: d.firmadoAt,
+                    estampada: d.estampada === true,
+                };
+                marcarFirmaEnGrilla(fila.codrad, tipo, firmada);
+
+                // Ya firmó: ahora hay que escribirlo dentro del PDF, que es lo
+                // que hace esta pantalla. Mientras tanto el modal muestra en
+                // qué va.
+                if (!firmada.estampada) {
+                    setFirmaUrl(null);
+                    await aplicarFirmasAlPdf(fila, tipo, firmada);
+                    return;
+                }
+
+                setFirmaHecha(firmada);
+            } catch {
+                // Un fallo suelto de red no debe cerrar el modal: se vuelve a
+                // preguntar en el siguiente turno.
+            }
+        };
+
+        const id = window.setInterval(preguntar, 4000);
+        return () => {
+            vivo = false;
+            window.clearInterval(id);
+        };
+    }, [firmaRow, firmaTipo, firmaUrl, firmaHecha]);
+
     const hayFiltroProgramados =
         programadosFiltro.trim() !== '' ||
         programadosDesde !== '' ||
@@ -3673,6 +4169,8 @@ export default function RadicarSolicitud({
             'Fecha y Hora Programación': r.fechaProgramacion ?? '',
             Quirófano: r.quirofano,
             Paquete: r.paqueteUrl ? 'Sí' : 'No',
+            'Firma Anestesia': textoFirmaExcel(r.firmas?.anestesia),
+            'Firma Prof': textoFirmaExcel(r.firmas?.profesional),
             'Cotizaciones (PDF)': r.cotizaciones.length,
             'Cotizaciones (terceros)': r.cotizaciones
                 .map((c) => c.tercero)
@@ -5413,6 +5911,13 @@ export default function RadicarSolicitud({
     // Botones "Ver programados" sueltos (barra de pestañas): dan cada grilla a
     // quien no tiene el formulario que la lleva. Hay que asignarlos en el
     // Gestor de Permisos.
+    // Columnas Firma Anestesia y Firma Prof: cada una tiene su sub-vista en el
+    // Gestor de Permisos y hay que asignarla expresamente. Sin asignar, la
+    // columna ni se muestra: cambia un documento clínico y no se reparte sola.
+    const firmasVisibles = FIRMAS.filter(
+        (f) => esSuperAdmin || permisosUsuario[f.permiso]?.ver === true,
+    );
+
     const puedeBotonProgramados =
         esSuperAdmin ||
         permisosUsuario['radicar-solicitud-ver-programados']?.ver === true;
@@ -5560,6 +6065,10 @@ export default function RadicarSolicitud({
         puedeVerRadicadoProgramado ||
         puedeEditarProgramacion ||
         puedeBorrarProgramacion;
+    // Cuántas columnas tiene la grilla "Ver programados" en este momento: las
+    // doce fijas, las de firma que el rol tenga asignadas y la de acciones.
+    const columnasProgramados =
+        12 + firmasVisibles.length + (hayAccionesProgramados ? 1 : 0);
 
     // INFORMES, CONSULTAS y CONSULTA GENERAL comparten la misma pantalla.
     const verInformesConsultas =
@@ -9256,8 +9765,9 @@ export default function RadicarSolicitud({
 
                             {infTruncado && (
                                 <p className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
-                                    El informe se recortó por volumen: se
-                                    muestran los movimientos más recientes.
+                                    {esConsulta
+                                        ? 'La consulta se recortó por volumen: se muestran las radicaciones más recientes.'
+                                        : 'El informe se recortó por volumen: se muestran los movimientos más recientes.'}{' '}
                                     Acota el rango de fechas o usa los filtros
                                     para ver el resto. Exportar a Excel descarga
                                     el resultado completo.
@@ -11197,6 +11707,22 @@ export default function RadicarSolicitud({
                                             ],
                                             ['quirofano', 'Quirófano'],
                                             ['paquete', 'Paquete'],
+                                            // Las firmas van pegadas al
+                                            // paquete: es el PDF donde quedan.
+                                            // Solo salen las que el rol tenga
+                                            // asignadas en el Gestor.
+                                            ...firmasVisibles.map(
+                                                (f) =>
+                                                    [
+                                                        f.tipo === 'anestesia'
+                                                            ? 'firmaAnestesia'
+                                                            : 'firmaProfesional',
+                                                        f.columna,
+                                                    ] as [
+                                                        ColProgramados,
+                                                        string,
+                                                    ],
+                                            ),
                                             ['cotizacion', 'Cotización'],
                                             [
                                                 'observaciones',
@@ -11224,9 +11750,7 @@ export default function RadicarSolicitud({
                                 {programadosLoading && (
                                     <tr>
                                         <td
-                                            colSpan={
-                                                hayAccionesProgramados ? 13 : 12
-                                            }
+                                            colSpan={columnasProgramados}
                                             className="px-3 py-8 text-center text-muted-foreground"
                                         >
                                             <LoaderCircle className="mx-auto size-5 animate-spin" />
@@ -11237,11 +11761,7 @@ export default function RadicarSolicitud({
                                     programadosFiltrados.length === 0 && (
                                         <tr>
                                             <td
-                                                colSpan={
-                                                    hayAccionesProgramados
-                                                        ? 13
-                                                        : 12
-                                                }
+                                                colSpan={columnasProgramados}
                                                 className="px-3 py-8 text-center text-muted-foreground"
                                             >
                                                 {programadosRows.length === 0
@@ -11308,6 +11828,31 @@ export default function RadicarSolicitud({
                                                     '—'
                                                 )}
                                             </td>
+                                            {firmasVisibles.map(
+                                                ({ tipo, quien }) => (
+                                                    <td
+                                                        key={tipo}
+                                                        className="px-3 py-2"
+                                                    >
+                                                        <CeldaFirma
+                                                            firma={
+                                                                r.firmas?.[tipo]
+                                                            }
+                                                            hayPaquete={
+                                                                r.paqueteUrl !==
+                                                                null
+                                                            }
+                                                            quien={quien}
+                                                            onFirmar={() =>
+                                                                abrirFirma(
+                                                                    r,
+                                                                    tipo,
+                                                                )
+                                                            }
+                                                        />
+                                                    </td>
+                                                ),
+                                            )}
                                             <td className="px-3 py-2">
                                                 {r.cotizaciones.length === 0
                                                     ? '—'
@@ -11453,6 +11998,301 @@ export default function RadicarSolicitud({
                             type="button"
                             variant="outline"
                             onClick={() => setProgramadosOpen(false)}
+                        >
+                            Cerrar
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* Firma del consentimiento informado (columnas Firma Anestesia y
+                Firma Prof). Se muestra el QR; quien firma lo escanea con su
+                celular, firma allí y esta pantalla se entera sola. */}
+            <Dialog
+                open={firmaRow !== null}
+                onOpenChange={(abierto) => {
+                    if (!abierto) setFirmaRow(null);
+                }}
+            >
+                <DialogContent
+                    className={
+                        // Señalar sobre la página necesita ver el documento;
+                        // el QR solo, no.
+                        firmaPidePagina
+                            ? 'max-h-[92vh] overflow-y-auto sm:max-w-3xl'
+                            : 'sm:max-w-md'
+                    }
+                >
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <QrCode className="size-5 text-[#2d3e83] dark:text-white" />
+                            {FIRMAS.find((f) => f.tipo === firmaTipo)?.columna}{' '}
+                            — Caso #{firmaRow?.codrad}
+                        </DialogTitle>
+                        <DialogDescription>
+                            {firmaRow?.paciente}
+                            {firmaRow?.documento
+                                ? ` — ${firmaRow.documento}`
+                                : ''}
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    {firmaCargando && (
+                        <div className="flex items-center justify-center py-10">
+                            <LoaderCircle className="size-6 animate-spin text-muted-foreground" />
+                        </div>
+                    )}
+
+                    {firmaEstampando && (
+                        <div className="flex flex-col items-center gap-2 py-8 text-sm text-muted-foreground">
+                            <LoaderCircle className="size-6 animate-spin" />
+                            <span>{firmaEstampando}</span>
+                            <span className="text-xs">
+                                No cierre esta ventana hasta que termine.
+                            </span>
+                        </div>
+                    )}
+
+                    {!firmaCargando && !firmaEstampando && firmaError && (
+                        <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+                            {firmaError}
+                        </p>
+                    )}
+
+                    {/* El paquete vino escaneado: son imágenes, sin texto
+                        donde encontrar el bloque de firma, así que se señala
+                        sobre la hoja. Así llega la mayoría de los paquetes,
+                        de modo que esto va como la indicación que es y no
+                        como un error. */}
+                    {!firmaCargando && !firmaEstampando && firmaPidePagina && (
+                        <div className="space-y-3">
+                            <p className="rounded-lg border border-[#2d3e83]/30 bg-[#2d3e83]/5 px-3 py-2 text-sm dark:border-white/20 dark:bg-white/5">
+                                {firmaAviso ??
+                                    'Busque en el paquete la hoja del consentimiento y señale sobre ella dónde van el nombre, el documento y la firma.'}
+                            </p>
+
+                            {firmaRow && firmaRow.paqueteUrl && (
+                                <div className="space-y-2">
+                                    <Suspense
+                                        fallback={
+                                            <div className="flex justify-center py-8">
+                                                <LoaderCircle className="size-6 animate-spin text-muted-foreground" />
+                                            </div>
+                                        }
+                                    >
+                                        <UbicadorFirmaPdf
+                                            // Dónde abrir el visor: la
+                                            // página que señaló la última
+                                            // vez quien hizo esto, o la
+                                            // aproximada del formato. Es
+                                            // solo el punto de partida; el
+                                            // usuario navega a su gusto.
+                                            paginaInicial={firmaPaginaSugerida}
+                                            url={firmaRow.paqueteUrl}
+                                            onListo={(ubicacion) =>
+                                                pedirTurnoFirma(
+                                                    firmaRow,
+                                                    firmaTipo,
+                                                    { ubicacion },
+                                                )
+                                            }
+                                        />
+                                    </Suspense>
+
+                                    <details className="text-xs text-muted-foreground">
+                                        <summary className="cursor-pointer">
+                                            ¿Prefiere solo indicar la página?
+                                        </summary>
+                                        <div className="mt-2 space-y-2">
+                                            <p>
+                                                La firma irá en un recuadro al
+                                                pie de la página que indique,
+                                                con sus propios rótulos, en
+                                                lugar de ir en los espacios del
+                                                formato.
+                                            </p>
+                                            <div className="flex items-end gap-2">
+                                                <Field
+                                                    label={`Página${
+                                                        firmaPaginasPaquete > 0
+                                                            ? ` (1 a ${firmaPaginasPaquete})`
+                                                            : ''
+                                                    }`}
+                                                    className="w-32"
+                                                >
+                                                    <Input
+                                                        type="number"
+                                                        min={1}
+                                                        max={
+                                                            firmaPaginasPaquete ||
+                                                            undefined
+                                                        }
+                                                        value={firmaPagina}
+                                                        onChange={(e) =>
+                                                            setFirmaPagina(
+                                                                e.target.value,
+                                                            )
+                                                        }
+                                                        placeholder="N°"
+                                                    />
+                                                </Field>
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    onClick={() =>
+                                                        pedirTurnoFirma(
+                                                            firmaRow,
+                                                            firmaTipo,
+                                                            {
+                                                                pagina_manual:
+                                                                    Number(
+                                                                        firmaPagina,
+                                                                    ),
+                                                            },
+                                                        )
+                                                    }
+                                                    disabled={
+                                                        Number(firmaPagina) <
+                                                            1 ||
+                                                        (firmaPaginasPaquete >
+                                                            0 &&
+                                                            Number(
+                                                                firmaPagina,
+                                                            ) >
+                                                                firmaPaginasPaquete)
+                                                    }
+                                                    className="gap-2"
+                                                >
+                                                    <QrCode className="size-4" />
+                                                    Generar QR
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    </details>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {!firmaCargando &&
+                        !firmaEstampando &&
+                        !firmaError &&
+                        firmaHecha && (
+                            <div className="space-y-2 rounded-lg border border-green-200 bg-green-50 px-3 py-3 text-sm text-green-800 dark:border-green-900 dark:bg-green-950 dark:text-green-300">
+                                <p className="flex items-center gap-2 font-semibold">
+                                    <CheckCircle2 className="size-5" />
+                                    El consentimiento quedó firmado.
+                                </p>
+                                <p>
+                                    {firmaHecha.nombre}
+                                    {firmaHecha.documento
+                                        ? ` — C.C. ${firmaHecha.documento}`
+                                        : ''}
+                                </p>
+                                {firmaHecha.firmadoAt && (
+                                    <p>El {firmaHecha.firmadoAt}</p>
+                                )}
+                                <p>
+                                    La firma ya quedó dentro del PDF del
+                                    paquete.
+                                </p>
+                            </div>
+                        )}
+
+                    {!firmaCargando &&
+                        !firmaEstampando &&
+                        !firmaError &&
+                        !firmaHecha &&
+                        firmaQr && (
+                            <div className="space-y-3">
+                                <p className="text-sm text-muted-foreground">
+                                    Muéstrele este código a{' '}
+                                    {
+                                        FIRMAS.find((f) => f.tipo === firmaTipo)
+                                            ?.quien
+                                    }
+                                    . Al escanearlo con la cámara del celular
+                                    podrá escribir su nombre, su documento y
+                                    firmar con el dedo.
+                                </p>
+
+                                <div className="flex justify-center">
+                                    <img
+                                        src={firmaQr}
+                                        alt="Código QR para firmar el consentimiento"
+                                        className="size-56 rounded-lg border bg-white p-2"
+                                    />
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                    <Input
+                                        readOnly
+                                        value={firmaUrl ?? ''}
+                                        onFocus={(e) =>
+                                            e.currentTarget.select()
+                                        }
+                                        className="text-xs"
+                                        title="Enlace que abre el QR, por si prefiere enviarlo"
+                                    />
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={copiarEnlaceFirma}
+                                        title="Copiar el enlace para enviarlo por WhatsApp o correo"
+                                    >
+                                        {firmaCopiada ? 'Copiado' : 'Copiar'}
+                                    </Button>
+                                </div>
+
+                                <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                                    <LoaderCircle className="size-3.5 animate-spin" />
+                                    Esperando la firma…
+                                    {firmaExpira
+                                        ? ` El enlace vence el ${firmaExpira}.`
+                                        : ''}
+                                </p>
+
+                                {/* Lo señalado se guarda y se reutiliza; si
+                                    quedó en el renglón equivocado, aquí se
+                                    corrige sin borrar la programación. */}
+                                {firmaRow?.paqueteUrl && (
+                                    <button
+                                        type="button"
+                                        onClick={reubicarFirma}
+                                        className="text-xs text-[#2d3e83] underline underline-offset-2 hover:no-underline dark:text-white"
+                                    >
+                                        ¿La firma quedó en el lugar equivocado?
+                                        Señalar de nuevo dónde va
+                                    </button>
+                                )}
+                            </div>
+                        )}
+
+                    <DialogFooter className="gap-2 sm:justify-between">
+                        {!firmaCargando &&
+                            !firmaEstampando &&
+                            !firmaHecha &&
+                            firmaRow && (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    onClick={() =>
+                                        // Sin indicar dónde: el servidor reutiliza
+                                        // la ubicación que ya se guardó para este
+                                        // caso, señalada o encontrada en el texto.
+                                        pedirTurnoFirma(firmaRow, firmaTipo, {})
+                                    }
+                                    title="Generar un código nuevo y anular el anterior"
+                                    className="gap-2"
+                                >
+                                    <RefreshCw className="size-4" />
+                                    Generar otro código
+                                </Button>
+                            )}
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => setFirmaRow(null)}
                         >
                             Cerrar
                         </Button>

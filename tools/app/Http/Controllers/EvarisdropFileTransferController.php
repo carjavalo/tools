@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers;
 
-use App\Http\Controllers\Controller;
 use App\Support\Almacenamiento;
 use App\Support\EvarisdropRooms;
 use Illuminate\Http\Request;
@@ -29,13 +28,13 @@ class EvarisdropFileTransferController extends Controller
         $deviceId = $request->session()->get('device_id');
         $roomCode = $request->session()->get('room_code');
 
-        if (!$deviceId || !$roomCode) {
+        if (! $deviceId || ! $roomCode) {
             return response()->json(['error' => 'No estás conectado a una sala'], 401);
         }
 
         // Solo se puede enviar a un equipo conectado a la misma sala: antes el
         // archivo quedaba en el servidor para un destinatario inexistente.
-        if ($request->targetDeviceId === $deviceId || !EvarisdropRooms::has($roomCode, $request->targetDeviceId)) {
+        if ($request->targetDeviceId === $deviceId || ! EvarisdropRooms::has($roomCode, $request->targetDeviceId)) {
             return response()->json(['error' => 'El otro equipo ya no está conectado a la sala.'], 422);
         }
 
@@ -49,7 +48,7 @@ class EvarisdropFileTransferController extends Controller
         $fileId = (string) Str::uuid();
         $fileName = $file->getClientOriginalName();
         $filePath = "transfers/{$fileId}_".Almacenamiento::componenteSeguro($fileName);
-        
+
         Almacenamiento::subirDesdeRuta($file->getRealPath(), $filePath);
 
         // Create transfer request
@@ -68,7 +67,7 @@ class EvarisdropFileTransferController extends Controller
 
         // Store transfer request in cache (expire in 30 minutes)
         Cache::put("transfer_request_{$transferRequest['id']}", $transferRequest, 1800);
-        
+
         // Add to device's pending transfers
         $deviceTransfers = Cache::get("device_{$request->targetDeviceId}_transfers", []);
         $deviceTransfers[] = $transferRequest['id'];
@@ -77,7 +76,7 @@ class EvarisdropFileTransferController extends Controller
         return response()->json([
             'success' => true,
             'transferId' => $transferRequest['id'],
-            'message' => 'Solicitud de transferencia enviada'
+            'message' => 'Solicitud de transferencia enviada',
         ]);
     }
 
@@ -87,8 +86,8 @@ class EvarisdropFileTransferController extends Controller
     public function getPendingRequests(Request $request)
     {
         $deviceId = $request->session()->get('device_id');
-        
-        if (!$deviceId) {
+
+        if (! $deviceId) {
             return response()->json(['requests' => []]);
         }
 
@@ -101,7 +100,7 @@ class EvarisdropFileTransferController extends Controller
                 // Get sender device info
                 $roomDevices = Cache::get("room_{$transfer['roomCode']}_devices", []);
                 $fromDevice = $roomDevices[$transfer['fromDeviceId']] ?? null;
-                
+
                 $requests[] = [
                     'id' => $transfer['id'],
                     'fileName' => $transfer['fileName'],
@@ -109,7 +108,7 @@ class EvarisdropFileTransferController extends Controller
                     'fromUserName' => $fromDevice['userName'] ?? 'Usuario desconocido',
                     'fromDeviceName' => $fromDevice['name'] ?? 'Dispositivo desconocido',
                     'requestedAt' => $transfer['requestedAt'],
-                    'status' => $transfer['status']
+                    'status' => $transfer['status'],
                 ];
             }
         }
@@ -129,7 +128,7 @@ class EvarisdropFileTransferController extends Controller
         $deviceId = $request->session()->get('device_id');
         $transfer = Cache::get("transfer_request_{$transferId}");
 
-        if (!$transfer) {
+        if (! $transfer) {
             return response()->json(['error' => 'Solicitud de transferencia no encontrada'], 404);
         }
 
@@ -151,13 +150,13 @@ class EvarisdropFileTransferController extends Controller
 
         // Remove from pending transfers
         $deviceTransfers = Cache::get("device_{$deviceId}_transfers", []);
-        $deviceTransfers = array_filter($deviceTransfers, fn($id) => $id !== $transferId);
+        $deviceTransfers = array_filter($deviceTransfers, fn ($id) => $id !== $transferId);
         Cache::put("device_{$deviceId}_transfers", $deviceTransfers, 1800);
 
         return response()->json([
             'success' => true,
             'action' => $action,
-            'message' => $action === 'accept' ? 'Transferencia aceptada' : 'Transferencia rechazada'
+            'message' => $action === 'accept' ? 'Transferencia aceptada' : 'Transferencia rechazada',
         ]);
     }
 
@@ -169,7 +168,7 @@ class EvarisdropFileTransferController extends Controller
         $deviceId = $request->session()->get('device_id');
         $transfer = Cache::get("transfer_request_{$transferId}");
 
-        if (!$transfer) {
+        if (! $transfer) {
             return response()->json(['error' => 'Transferencia no encontrada'], 404);
         }
 
@@ -179,7 +178,7 @@ class EvarisdropFileTransferController extends Controller
 
         $filePath = $transfer['filePath'];
 
-        if (!Almacenamiento::existe($filePath)) {
+        if (! Almacenamiento::existe($filePath)) {
             return response()->json(['error' => 'Archivo no encontrado'], 404);
         }
 
@@ -211,7 +210,7 @@ class EvarisdropFileTransferController extends Controller
         $transfer = Cache::get("transfer_request_{$transferId}");
 
         // Solo la consultan el que envía y el que recibe.
-        if (!$transfer || !in_array($deviceId, [$transfer['fromDeviceId'], $transfer['toDeviceId']], true)) {
+        if (! $transfer || ! in_array($deviceId, [$transfer['fromDeviceId'], $transfer['toDeviceId']], true)) {
             return response()->json(['error' => 'Transferencia no encontrada'], 404);
         }
 

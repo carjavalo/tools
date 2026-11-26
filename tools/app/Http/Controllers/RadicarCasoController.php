@@ -10,6 +10,7 @@ use App\Models\Eps;
 use App\Models\Especialidad;
 use App\Models\EstRadicado;
 use App\Models\EstRadisecundario;
+use App\Models\FirmaConsentimiento;
 use App\Models\Motivo;
 use App\Models\Permiso;
 use App\Models\ProgramacionCaso;
@@ -48,10 +49,20 @@ class RadicarCasoController extends Controller
     /** Radicaciones que como máximo entran a un informe. */
     private const TOPE_CASOS_INFORME = 2000;
 
+    /**
+     * Radicaciones que como máximo se dibujan en CONSULTAS y CONSULTA GENERAL.
+     *
+     * Es mayor que el del informe porque cada radicación aporta una sola fila
+     * —su último movimiento— y no una por cada cambio: pesa bastante menos por
+     * caso. Pasado el tope la vista avisa que recortó, y exportar a Excel
+     * vuelve a pedirlo sin tope.
+     */
+    private const TOPE_CASOS_CONSULTA = 5000;
+
     /** Filas de trazabilidad que como máximo entran a un informe. */
     private const TOPE_FILAS_INFORME = 5000;
 
-    /** Radicaciones que CONSULTAS procesa por lote (no tiene tope total). */
+    /** Radicaciones que la exportación procesa por lote (esa no tiene tope). */
     private const LOTE_CONSULTA = 1000;
 
     /**
@@ -1957,7 +1968,13 @@ class RadicarCasoController extends Controller
             ->get(['id', 'codrad', 'tercero'])
             ->groupBy('codrad');
 
-        $rows = $programaciones->map(function (ProgramacionCaso $prog) use ($casos, $pacientes, $especialistas, $medicos, $especialidades, $quirofanos, $adjuntosCotizacion) {
+        // Estado de las columnas Firma Anestesia y Firma Prof. Va por codrad y
+        // no por programación porque lo que se firma es el consentimiento del
+        // paquete, que es de la radicación: si un caso aparece en dos grillas,
+        // en las dos sale firmado.
+        $firmas = $this->firmasDeConsentimiento($codrads);
+
+        $rows = $programaciones->map(function (ProgramacionCaso $prog) use ($casos, $pacientes, $especialistas, $medicos, $especialidades, $quirofanos, $adjuntosCotizacion, $firmas) {
             $caso = $casos->get($prog->codrad);
             $pac = $caso && $caso->Ndocumento ? $pacientes->get($caso->Ndocumento) : null;
             $esp = $prog->especialista_medico_id ? $especialistas->get($prog->especialista_medico_id) : null;
@@ -1993,11 +2010,90 @@ class RadicarCasoController extends Controller
                         'tercero' => $c->tercero,
                         'url' => route('tools.radicar-solicitud.cotizacion-adjunto', $c->id),
                     ])->values()->all(),
+                'firmas' => $firmas[$prog->codrad] ?? $this->firmasVacias(),
                 'observaciones' => $prog->observaciones_prg ?? '',
             ];
         })->values()->all();
 
         return response()->json(['rows' => $rows, 'truncado' => $truncado]);
+    }
+
+    /**
+     * Firmas del consentimiento informado de cada radicación, para las
+     * columnas Firma Anestesia y Firma Prof de "Ver programados".
+     *
+     * De cada tipo vale la última: la firmada si la hay y, si no, el turno
+     * pendiente que todavía no ha vencido. Las reemplazadas no se muestran.
+     *
+     * @param  \Illuminate\Support\Collection<int, int>  $codrads
+     * @return array<int, array<string, array<string, mixed>>>
+     */
+    private function firmasDeConsentimiento($codrads): array
+    {
+        if ($codrads->isEmpty()) {
+            return [];
+        }
+
+        $filas = FirmaConsentimiento::whereIn('codrad', $codrads)
+            ->vigentes()
+            ->orderBy('id')
+            ->get(['id', 'codrad', 'tipo', 'estado', 'nombre', 'documento', 'firmado_at', 'estampada_at', 'expira_at']);
+
+        $porCaso = [];
+
+        foreach ($filas as $fila) {
+            $actual = $porCaso[$fila->codrad][$fila->tipo] ?? null;
+
+            // La firmada manda sobre la pendiente, y entre iguales la última.
+            if ($actual !== null
+                && $actual['estado'] === FirmaConsentimiento::FIRMADA
+                && $fila->estado !== FirmaConsentimiento::FIRMADA) {
+                continue;
+            }
+
+            if ($fila->estado === FirmaConsentimiento::PENDIENTE && $fila->expirada()) {
+                continue;
+            }
+
+            $porCaso[$fila->codrad][$fila->tipo] = [
+                'estado' => $fila->estado,
+                'nombre' => $fila->nombre,
+                'documento' => $fila->documento,
+                'firmadoAt' => optional($fila->firmado_at)->format('d/m/Y H:i'),
+                // Firmada pero todavía fuera del PDF: la firma se escribe en el
+                // documento desde el navegador, y puede haber quedado a medias
+                // si cerraron la pantalla antes de que terminara.
+                'estampada' => $fila->estampada_at !== null,
+            ];
+        }
+
+        // Cada caso lleva siempre los dos tipos, aunque no tenga firmas: la
+        // grilla no debe preguntarse si la clave existe.
+        return array_map(
+            fn (array $delCaso) => [...$this->firmasVacias(), ...$delCaso],
+            $porCaso,
+        );
+    }
+
+    /**
+     * Las dos columnas de firma sin nada todavía.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    private function firmasVacias(): array
+    {
+        $vacia = [
+            'estado' => null,
+            'nombre' => null,
+            'documento' => null,
+            'firmadoAt' => null,
+            'estampada' => false,
+        ];
+
+        return [
+            FirmaConsentimiento::ANESTESIA => $vacia,
+            FirmaConsentimiento::PROFESIONAL => $vacia,
+        ];
     }
 
     /**
@@ -2976,23 +3072,34 @@ class RadicarCasoController extends Controller
         // qué rol consulte. El resto de vistas conserva su restricción.
         // Lo único que sigue oculto aquí es lo que hizo un Super Admin.
 
-        if ($soloUltimo || $exportar) {
-            // CONSULTAS trae TODAS las radicaciones (una fila por cada una),
-            // así que no lleva tope; tampoco la exportación a Excel. Se
-            // recorren por lotes para no cargar la tabla entera en memoria ni
-            // armar consultas con miles de ids.
+        if ($exportar) {
+            // La exportación a Excel es el camino para ver el resultado
+            // completo, así que no lleva tope; por eso prepararExportacion()
+            // le amplía tiempo y memoria. Se recorre por lotes para no cargar
+            // la tabla entera de una vez ni armar consultas con miles de ids.
             $lotes = $casos->reorder()
                 ->lazyByIdDesc(self::LOTE_CONSULTA, 'codrad')
                 ->chunk(self::LOTE_CONSULTA)
                 ->map(fn ($lote) => $lote->keyBy('codrad'));
             $truncado = false;
         } else {
-            // Tope de seguridad: sin él, un informe sin filtros materializaría
-            // en memoria la tabla completa. Se avisa en la respuesta cuando
-            // recorta.
+            // Tope de seguridad para lo que se dibuja en pantalla, INFORMES y
+            // CONSULTAS por igual.
+            //
+            // CONSULTAS y CONSULTA GENERAL no lo tenían, porque traen una sola
+            // fila por radicación y parecía poco: con las radicaciones de unos
+            // meses son miles de filas armadas en memoria y enviadas como un
+            // JSON de megas, y la petición se queda sin tiempo o sin memoria
+            // —el 500 al abrir CONSULTA GENERAL—. En desarrollo no se veía:
+            // con sesenta radicaciones responde en milisegundos.
+            //
+            // Se corta por las radicaciones más recientes y la vista lo avisa;
+            // quien necesite el universo completo exporta a Excel, que lo
+            // vuelve a pedir sin tope.
+            $tope = $soloUltimo ? self::TOPE_CASOS_CONSULTA : self::TOPE_CASOS_INFORME;
             $totalCasos = (clone $casos)->count();
-            $lotes = [$casos->limit(self::TOPE_CASOS_INFORME)->get()->keyBy('codrad')];
-            $truncado = $totalCasos > self::TOPE_CASOS_INFORME;
+            $lotes = [$casos->limit($tope)->get()->keyBy('codrad')];
+            $truncado = $totalCasos > $tope;
         }
 
         $rows = [];
