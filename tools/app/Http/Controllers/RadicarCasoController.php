@@ -549,9 +549,7 @@ class RadicarCasoController extends Controller
                 // Las radicaciones anteriores al campo no tienen servicio.
                 'servicio' => $caso->codservicio ? ($servicios[$caso->codservicio] ?? '—') : '—',
                 'estado' => $estados[(int) $caso->estRad] ?? '—',
-                'paqueteUrl' => $caso->paquete
-                    ? route('tools.radicar-solicitud.paquete', $caso->codrad)
-                    : null,
+                'paqueteUrl' => self::urlPaquete($caso->paquete, $caso->codrad),
                 'cotizaciones' => ($adjuntos->get($caso->codrad) ?? collect())
                     ->map(fn (CotizacionCaso $c) => [
                         'id' => $c->id,
@@ -2001,9 +1999,7 @@ class RadicarCasoController extends Controller
                 'especialistaId' => $prog->especialista_medico_id,
                 'quirofano' => $prog->quirofano_id ? ($quirofanos[$prog->quirofano_id] ?? '—') : '—',
                 'quirofanoId' => $prog->quirofano_id,
-                'paqueteUrl' => $caso && $caso->paquete
-                    ? route('tools.radicar-solicitud.paquete', $caso->codrad)
-                    : null,
+                'paqueteUrl' => $caso ? self::urlPaquete($caso->paquete, $caso->codrad) : null,
                 'cotizaciones' => ($adjuntosCotizacion->get($prog->codrad) ?? collect())
                     ->map(fn (CotizacionCaso $c) => [
                         'id' => $c->id,
@@ -2067,8 +2063,8 @@ class RadicarCasoController extends Controller
             ];
         }
 
-        // Cada caso lleva siempre los dos tipos, aunque no tenga firmas: la
-        // grilla no debe preguntarse si la clave existe.
+        // Cada caso lleva siempre todos los tipos, aunque no tenga firmas:
+        // la grilla no debe preguntarse si la clave existe.
         return array_map(
             fn (array $delCaso) => [...$this->firmasVacias(), ...$delCaso],
             $porCaso,
@@ -2076,7 +2072,7 @@ class RadicarCasoController extends Controller
     }
 
     /**
-     * Las dos columnas de firma sin nada todavía.
+     * Las columnas de firma sin nada todavía, una por tipo.
      *
      * @return array<string, array<string, mixed>>
      */
@@ -2090,10 +2086,7 @@ class RadicarCasoController extends Controller
             'estampada' => false,
         ];
 
-        return [
-            FirmaConsentimiento::ANESTESIA => $vacia,
-            FirmaConsentimiento::PROFESIONAL => $vacia,
-        ];
+        return array_fill_keys(array_keys(FirmaConsentimiento::TIPOS), $vacia);
     }
 
     /**
@@ -3270,9 +3263,7 @@ class RadicarCasoController extends Controller
                     'copago' => (bool) $caso->copago,
                     'valorCopago' => $caso->valor_copago,
                     'maos' => (bool) $caso->maos,
-                    'paqueteUrl' => $caso->paquete
-                        ? route('tools.radicar-solicitud.paquete', $caso->codrad)
-                        : null,
+                    'paqueteUrl' => self::urlPaquete($caso->paquete, $caso->codrad),
                     // Van en el bloque común: son del caso, así que acompañan a
                     // todas sus filas, igual que el estado o el paquete.
                     'cotizaciones' => ($adjuntosCotizacion->get($caso->codrad) ?? collect())
@@ -3720,6 +3711,28 @@ class RadicarCasoController extends Controller
     }
 
     /**
+     * Enlace con el que la pantalla abre el paquete de una radicación.
+     *
+     * La ruta es siempre la misma —/{caso}/paquete— pero el archivo que hay
+     * detrás cambia: al firmar un consentimiento o al anexar documentos se
+     * sube un PDF nuevo y la radicación pasa a apuntar a él. Para el
+     * navegador eso es la misma dirección con otro contenido, así que volvía
+     * a mostrar la copia que ya tenía y la firma recién puesta no aparecía
+     * por ningún lado. Pegándole la versión del archivo, el enlace cambia en
+     * cuanto cambia el documento, que es justo lo que el caché necesita
+     * saber. La ruta ignora el parámetro: solo está para distinguirlos.
+     */
+    public static function urlPaquete(?string $paquete, int $codrad): ?string
+    {
+        if (! $paquete) {
+            return null;
+        }
+
+        return route('tools.radicar-solicitud.paquete', $codrad)
+            .'?v='.substr(md5(basename($paquete)), 0, 8);
+    }
+
+    /**
      * Muestra el PDF del paquete dentro del navegador.
      *
      * Se sirve por esta ruta y no por la URL pública de storage para que el
@@ -4050,9 +4063,7 @@ class RadicarCasoController extends Controller
             'maos' => (bool) $caso->maos,
             'paquete' => $caso->paquete ? basename($caso->paquete) : null,
             // Se sirve por la ruta protegida, no por la URL pública del disco.
-            'paqueteUrl' => $caso->paquete
-                ? route('tools.radicar-solicitud.paquete', $caso->codrad)
-                : null,
+            'paqueteUrl' => self::urlPaquete($caso->paquete, $caso->codrad),
             // Valores crudos para el modal de Modificar Radicado.
             'codMed' => $caso->codMed,
             // Especialidad (código espcodser) para el select de Modificar Radicado.

@@ -29,10 +29,17 @@ use Smalot\PdfParser\XObject\Form;
  *                   (EN CASO DE SER DIFERENTE AL QUE SOLICITA EL CONSENTIMIENTO)»
  *   - profesional: «PERSONAL DE SALUD QUIEN REALIZA EL PROCEDIMIENTO
  *                   (EN CASO DE SER DIFERENTE AL QUE SOLICITA EL CONSENTIMIENTO)»
+ *   - paciente:    «AUTORIZACIÓN PARA OBTENER FOTOGRAFÍAS, VIDEOS O REGISTROS
+ *                   GRÁFICOS»
  *
  * Dentro de esa página se buscan las etiquetas "Nombre", "Documento de
  * Identidad" y "Firma del …" que van DEBAJO del encabezado del bloque —no las
  * del bloque de quien solicita el consentimiento, que están arriba—.
+ *
+ * La hoja del paciente está hecha de otra manera y por eso cada bloque trae
+ * sus propias etiquetas: no tiene renglón "Nombre", el documento se pide como
+ * "No. Identificación" y se firma en el recuadro que queda ENCIMA de "Firma
+ * del paciente:", no debajo.
  *
  * Cuando la página viene escaneada como imagen no hay texto que buscar: ahí el
  * usuario señala los tres puntos sobre la imagen de la página desde el modal
@@ -44,16 +51,49 @@ use Smalot\PdfParser\XObject\Form;
 class UbicadorConsentimiento
 {
     /**
-     * Qué texto identifica la página de cada tipo de firma. Se compara contra
-     * el texto de la página normalizado (sin tildes, en mayúsculas y con los
-     * espacios colapsados), por lo que el patrón también va sin tildes.
+     * Cómo es el bloque de firma de cada tipo. Todos los patrones se comparan
+     * contra el texto normalizado (sin tildes, en mayúsculas y con los
+     * espacios colapsados), por lo que van también sin tildes.
+     *
+     *   pagina      identifica la hoja dentro del paquete;
+     *   encabezado  reconoce el renglón donde empieza el bloque, del que
+     *               cuelgan sus etiquetas (el patrón de página puede venir
+     *               partido en varios trozos y aquí solo sirve el primero);
+     *   nombre, documento, firma: las etiquetas impresas que se llenan;
+     *   sobreEtiqueta: la firma va encima de su etiqueta y no debajo.
      *
      * 'PROCEDIM\w*' cubre la errata «PROCEDIMEINTO», que aparece en algunos de
      * los formatos impresos del consentimiento.
      */
-    private const MARCADORES = [
-        FirmaConsentimiento::ANESTESIA => '/ANESTESIOLOGO\s+RESPONSABLE\s+DEL\s+PROCEDIM\w*\s+ANESTESIC/u',
-        FirmaConsentimiento::PROFESIONAL => '/PERSONAL\s+DE\s+SALUD\s+QUIEN\s+REALIZA\s+EL\s+PROCEDIM/u',
+    private const BLOQUES = [
+        FirmaConsentimiento::ANESTESIA => [
+            'pagina' => '/ANESTESIOLOGO\s+RESPONSABLE\s+DEL\s+PROCEDIM\w*\s+ANESTESIC/u',
+            'encabezado' => '/^ANESTESIOLOGO\s+RESPONSABLE/u',
+            'nombre' => '/^NOMBRE\b/u',
+            'documento' => '/^DOCUMENTO\s+DE\s+IDENTIDAD/u',
+            'firma' => '/^FIRMA\s+DE[LS]?\b/u',
+            'sobreEtiqueta' => false,
+        ],
+        FirmaConsentimiento::PROFESIONAL => [
+            'pagina' => '/PERSONAL\s+DE\s+SALUD\s+QUIEN\s+REALIZA\s+EL\s+PROCEDIM/u',
+            'encabezado' => '/^PERSONAL\s+DE\s+SALUD\s+QUIEN\s+REALIZA/u',
+            'nombre' => '/^NOMBRE\b/u',
+            'documento' => '/^DOCUMENTO\s+DE\s+IDENTIDAD/u',
+            'firma' => '/^FIRMA\s+DE[LS]?\b/u',
+            'sobreEtiqueta' => false,
+        ],
+        // La hoja donde el paciente autoriza. No tiene renglón "Nombre": el
+        // nombre se escribe en el mismo de "Firma del paciente:", a su
+        // derecha, que es donde lo pondría quien llenara el formato a mano.
+        // La firma va en el recuadro vacío que queda justo encima.
+        FirmaConsentimiento::PACIENTE => [
+            'pagina' => '/AUTORIZACION\s+PARA\s+OBTENER\s+FOTOGRAFIAS/u',
+            'encabezado' => '/^AUTORIZACION\s+PARA\s+OBTENER\s+FOTOGRAFIAS/u',
+            'nombre' => '/^FIRMA\s+DEL\s+PACIENTE/u',
+            'documento' => '/^NO\.?\s*IDENTIFICACION/u',
+            'firma' => '/^FIRMA\s+DEL\s+PACIENTE/u',
+            'sobreEtiqueta' => true,
+        ],
     ];
 
     /** Hasta dónde, por debajo del encabezado, se aceptan sus etiquetas (pt). */
@@ -67,12 +107,12 @@ class UbicadorConsentimiento
      * el consentimiento, o la página vino escaneada como imagen. Quien llama
      * decide qué hacer (pedir la página a mano).
      *
-     * @return array{pagina: int, nombre: ?array{float, float}, documento: ?array{float, float}, firma: ?array{float, float}, piso: ?float, encabezado: float}|null
+     * @return array{pagina: int, nombre: ?array{float, float}, documento: ?array{float, float}, firma: ?array{float, float}, piso: ?float, techo: ?float, sobre: bool, encabezado: float}|null
      */
     public function ubicar(string $pdf, string $tipo): ?array
     {
-        $patron = self::MARCADORES[$tipo] ?? null;
-        if ($patron === null) {
+        $bloque = self::BLOQUES[$tipo] ?? null;
+        if ($bloque === null) {
             return null;
         }
 
@@ -95,11 +135,11 @@ class UbicadorConsentimiento
                 continue;
             }
 
-            if (! preg_match($patron, $texto)) {
+            if (! preg_match($bloque['pagina'], $texto)) {
                 continue;
             }
 
-            $sitio = $this->ubicarEnPagina($pagina, $patron);
+            $sitio = $this->ubicarEnPagina($pagina, $bloque);
             $sitio['pagina'] = $indice + 1;
 
             return $sitio;
@@ -118,18 +158,27 @@ class UbicadorConsentimiento
      * un paquete que ya se firmó una vez quedó reescrito por FPDI y entonces
      * todo su contenido vive dentro de uno de esos XObject, no en la página.
      *
-     * @return array{nombre: ?array{float, float}, documento: ?array{float, float}, firma: ?array{float, float}, piso: ?float, encabezado: float}
+     * @param  array<string, mixed>  $bloque
+     * @return array{nombre: ?array{float, float}, documento: ?array{float, float}, firma: ?array{float, float}, piso: ?float, techo: ?float, sobre: bool, encabezado: float}
      */
-    private function ubicarEnPagina(mixed $pagina, string $patron): array
+    private function ubicarEnPagina(mixed $pagina, array $bloque): array
     {
         foreach ($this->contenidos($pagina, 0) as $textos) {
-            $sitio = $this->ubicarEnTextos($textos, $patron);
+            $sitio = $this->ubicarEnTextos($textos, $bloque);
             if ($sitio !== null) {
                 return $sitio;
             }
         }
 
-        return ['nombre' => null, 'documento' => null, 'firma' => null, 'piso' => null, 'encabezado' => 0.0];
+        return [
+            'nombre' => null,
+            'documento' => null,
+            'firma' => null,
+            'piso' => null,
+            'techo' => null,
+            'sobre' => (bool) ($bloque['sobreEtiqueta'] ?? false),
+            'encabezado' => 0.0,
+        ];
     }
 
     /**
@@ -198,9 +247,10 @@ class UbicadorConsentimiento
      * si ese juego no lo contiene.
      *
      * @param  array<int, array{x: float, y: float, texto: string}>  $textos
-     * @return array{nombre: ?array{float, float}, documento: ?array{float, float}, firma: ?array{float, float}, piso: ?float, encabezado: float}|null
+     * @param  array<string, mixed>  $bloque
+     * @return array{nombre: ?array{float, float}, documento: ?array{float, float}, firma: ?array{float, float}, piso: ?float, techo: ?float, sobre: bool, encabezado: float}|null
      */
-    private function ubicarEnTextos(array $textos, string $patron): ?array
+    private function ubicarEnTextos(array $textos, array $bloque): ?array
     {
         if ($textos === []) {
             return null;
@@ -215,8 +265,8 @@ class UbicadorConsentimiento
             if (mb_strlen($t['texto']) > 200) {
                 continue;
             }
-            if (preg_match($patron, $t['texto'])
-                || preg_match('/^(ANESTESIOLOGO\s+RESPONSABLE|PERSONAL\s+DE\s+SALUD\s+QUIEN\s+REALIZA)/u', $t['texto'])) {
+            if (preg_match($bloque['pagina'], $t['texto'])
+                || preg_match($bloque['encabezado'], $t['texto'])) {
                 $encabezado = $t;
                 break;
             }
@@ -246,9 +296,9 @@ class UbicadorConsentimiento
             return null;
         };
 
-        $firma = $buscar('/^FIRMA\s+DE[LS]?\b/u');
-        $nombre = $buscar('/^NOMBRE\b/u');
-        $documento = $buscar('/^DOCUMENTO\s+DE\s+IDENTIDAD/u');
+        $firma = $buscar($bloque['firma']);
+        $nombre = $buscar($bloque['nombre']);
+        $documento = $buscar($bloque['documento']);
 
         // El encabezado sin ninguna de sus etiquetas debajo no es el bloque que
         // se busca: puede ser el índice del documento o un texto suelto. Quien
@@ -257,12 +307,28 @@ class UbicadorConsentimiento
             return null;
         }
 
-        // Hasta dónde puede crecer la firma hacia abajo: la primera línea de
-        // texto que haya después de su etiqueta. Sin eso, una firma alta se
-        // montaría sobre el párrafo siguiente.
+        $sobre = (bool) ($bloque['sobreEtiqueta'] ?? false);
+
+        // Hasta dónde puede crecer la firma sin montarse sobre lo impreso.
+        // Hacia abajo (lo corriente) es la primera línea que haya después de
+        // su etiqueta; hacia arriba —la hoja del paciente, donde se firma en
+        // el recuadro de encima— es la última línea que haya antes.
         $piso = null;
+        $techo = null;
         if ($firma !== null) {
             foreach ($debajo as $t) {
+                if ($sobre) {
+                    if ($t['y'] > $firma[1] + 2) {
+                        // $debajo va de arriba hacia abajo, así que la última
+                        // que pase por aquí es la más cercana a la firma.
+                        $techo = $t['y'];
+
+                        continue;
+                    }
+
+                    break;
+                }
+
                 if ($t['y'] < $firma[1] - 2) {
                     $piso = $t['y'];
                     break;
@@ -275,18 +341,20 @@ class UbicadorConsentimiento
             'documento' => $documento,
             'firma' => $firma,
             'piso' => $piso,
+            'techo' => $techo,
+            'sobre' => $sobre,
             'encabezado' => $encabezado['y'],
         ];
     }
 
     /**
-     * Dónde están los dos bloques de firma del paquete, para guardarlos junto
-     * con la firma.
+     * Dónde están los bloques de firma del paquete, para guardarlos junto con
+     * la firma.
      *
-     * Se leen los dos de una vez —aunque solo se vaya a firmar uno— porque el
+     * Se leen todos de una vez —aunque solo se vaya a firmar uno— porque el
      * paquete original es la única oportunidad de leerlos: al estampar la
-     * primera firma, FPDI lo reescribe y el texto queda dentro de un XObject,
-     * donde las coordenadas ya no se pueden recuperar.
+     * primera firma queda reescrito y el texto pasa a vivir dentro de un
+     * XObject, donde las coordenadas ya no se pueden recuperar.
      *
      * @return array<string, array<string, mixed>> por tipo de firma
      */
@@ -294,7 +362,7 @@ class UbicadorConsentimiento
     {
         $mapa = [];
 
-        foreach (array_keys(self::MARCADORES) as $tipo) {
+        foreach (array_keys(self::BLOQUES) as $tipo) {
             $sitio = $this->ubicar($pdf, $tipo);
             if ($sitio !== null) {
                 $mapa[$tipo] = $sitio;

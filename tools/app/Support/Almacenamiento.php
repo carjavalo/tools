@@ -176,6 +176,14 @@ class Almacenamiento
         $nombre ??= basename($ruta);
         $cabeceras = $mime ? ['Content-Type' => $mime] : [];
 
+        // Estos documentos cambian en el sitio sin cambiar de enlace: al
+        // firmar un consentimiento, el paquete se reescribe y la ruta
+        // sigue siendo la misma. Sin esto el navegador volvía a mostrar la
+        // copia que ya tenía y la firma recién puesta no aparecía por
+        // ningún lado. Además son historia clínica: no deben quedar
+        // guardados en el disco de un equipo compartido.
+        $cabeceras['Cache-Control'] = 'no-store, max-age=0';
+
         return self::disco()->response($ruta, $nombre, $cabeceras, $disposicion);
     }
 

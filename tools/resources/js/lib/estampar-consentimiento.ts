@@ -42,6 +42,14 @@ export interface UbicacionBloque {
     firma?: PuntoPdf | null;
     /** Línea base del texto que sigue debajo de la firma, si se conoce. */
     piso?: number | null;
+    /** Línea base del texto que va encima de la firma, si se conoce. */
+    techo?: number | null;
+    /**
+     * true cuando se firma ENCIMA de la etiqueta y no debajo: es la hoja
+     * donde autoriza el paciente, que lleva el recuadro de la firma sobre el
+     * renglón "Firma del paciente:".
+     */
+    sobre?: boolean;
     /**
      * true cuando alguien señaló los puntos sobre la imagen de la página: son
      * el sitio exacto donde escribir y no el comienzo de una etiqueta impresa.
@@ -50,7 +58,7 @@ export interface UbicacionBloque {
 }
 
 export interface FirmaParaEstampar {
-    tipo: 'anestesia' | 'profesional';
+    tipo: 'anestesia' | 'profesional' | 'paciente';
     /** Quién firma, tal como lo dice el consentimiento. */
     rotulo: string;
     nombre: string;
@@ -86,6 +94,13 @@ const ALTO_FIRMA_MANUAL = 24;
  * encima.
  */
 const HOLGURA_LINEA = 10;
+
+/**
+ * Aire que se deja sobre el renglón de la etiqueta cuando se firma encima de
+ * ella: de ese renglón se conoce su línea base, y sus mayúsculas y tildes
+ * suben por encima.
+ */
+const HOLGURA_ETIQUETA = 8;
 
 const TAM_TEXTO = 9;
 const TAM_LEYENDA = 6;
@@ -201,7 +216,15 @@ function dibujar(
     fuente: PDFFont,
     negrita: PDFFont,
 ): void {
-    const { nombre, documento, firma: puntoFirma, manual } = firma.ubicacion;
+    const {
+        nombre,
+        documento,
+        firma: puntoFirma,
+        manual,
+        sobre,
+        piso,
+        techo,
+    } = firma.ubicacion;
 
     // Sin ninguna coordenada no hay bloque que llenar: recuadro completo.
     if (!nombre && !documento && !puntoFirma) {
@@ -234,17 +257,34 @@ function dibujar(
 
     const [xFirma, yEtiqueta] = puntoFirma;
     const alto = manual ? ALTO_FIRMA_MANUAL : ALTO_FIRMA;
-    // Señalada a mano, la marca es donde se apoya la firma; leída del texto,
-    // es la línea base de su etiqueta y la firma va debajo.
-    const techo = manual ? yEtiqueta + alto : yEtiqueta - 4;
-    const libre =
-        firma.ubicacion.piso != null
-            ? Math.max(0, techo - firma.ubicacion.piso - HOLGURA_LINEA)
-            : alto;
-    const altoFirma = Math.max(ALTO_FIRMA_MINIMO, Math.min(alto, libre));
+
+    // En la hoja del paciente se firma en el recuadro que queda ENCIMA del
+    // renglón "Firma del paciente:"; en los demás bloques, debajo de la
+    // etiqueta. Señalada a mano no aplica: ahí el clic dice dónde apoyarla.
+    const encima = sobre === true && !manual;
+
+    let abajo: number;
+    let altoFirma: number;
+
+    if (encima) {
+        // La firma se apoya justo sobre el renglón de la etiqueta y crece
+        // hacia arriba hasta la línea que tenga encima.
+        const apoyo = yEtiqueta + HOLGURA_ETIQUETA;
+        const libre =
+            techo != null ? Math.max(0, techo - apoyo - HOLGURA_LINEA) : alto;
+        altoFirma = Math.max(ALTO_FIRMA_MINIMO, Math.min(alto, libre));
+        abajo = apoyo;
+    } else {
+        // Señalada a mano, la marca es donde se apoya la firma; leída del
+        // texto, es la línea base de su etiqueta y la firma va debajo.
+        const cima = manual ? yEtiqueta + alto : yEtiqueta - 4;
+        const libre =
+            piso != null ? Math.max(0, cima - piso - HOLGURA_LINEA) : alto;
+        altoFirma = Math.max(ALTO_FIRMA_MINIMO, Math.min(alto, libre));
+        abajo = cima - altoFirma;
+    }
 
     const medidas = escalar(png, ANCHO_FIRMA, altoFirma);
-    const abajo = techo - altoFirma;
 
     pagina.drawImage(png, {
         x: xFirma,

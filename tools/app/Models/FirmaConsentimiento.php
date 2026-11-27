@@ -11,9 +11,9 @@ use Illuminate\Support\Str;
  * Turno de firma del consentimiento informado.
  *
  * Nace pendiente cuando alguien pulsa "Firmar" en las columnas Firma
- * Anestesia / Firma Prof de la grilla "Ver programados", y se cierra cuando el
- * profesional firma desde el enlace del QR. Al firmar, la firma se estampa en
- * el paquete PDF de la radicación.
+ * Anestesia / Firma Prof / Firma Paciente de la grilla "Ver programados", y
+ * se cierra cuando quien firma lo hace desde el enlace del QR. Al firmar, la
+ * firma se estampa en el paquete PDF de la radicación.
  */
 class FirmaConsentimiento extends Model
 {
@@ -25,16 +25,28 @@ class FirmaConsentimiento extends Model
     /** Personal de salud que realiza el procedimiento. */
     public const PROFESIONAL = 'profesional';
 
-    /** Los dos tipos de firma, con el nombre que ve el usuario. */
+    /**
+     * El propio paciente, en la hoja donde autoriza el procedimiento y el
+     * uso de fotografías, videos o registros gráficos.
+     *
+     * Su bloque no tiene la forma de los otros dos: no lleva etiqueta
+     * "Nombre", y la firma va en el recuadro que queda ENCIMA de "Firma del
+     * paciente:", no debajo. UbicadorConsentimiento lo describe aparte.
+     */
+    public const PACIENTE = 'paciente';
+
+    /** Los tres tipos de firma, con el nombre que ve el usuario. */
     public const TIPOS = [
         self::ANESTESIA => 'Firma Anestesia',
         self::PROFESIONAL => 'Firma Prof',
+        self::PACIENTE => 'Firma Paciente',
     ];
 
     /** Quién firma, en la página pública y en el PDF. */
     public const ROTULOS = [
         self::ANESTESIA => 'Anestesiólogo responsable del procedimiento anestésico',
         self::PROFESIONAL => 'Profesional que realiza el procedimiento',
+        self::PACIENTE => 'Paciente que autoriza el procedimiento',
     ];
 
     /**
@@ -48,6 +60,22 @@ class FirmaConsentimiento extends Model
     public const PAGINA_APROXIMADA = [
         self::ANESTESIA => 15,
         self::PROFESIONAL => 8,
+        // La hoja donde autoriza el paciente es la 3 de las 5 del
+        // consentimiento anestésico, un par de hojas antes de aquella en
+        // que firma el anestesiólogo.
+        self::PACIENTE => 14,
+    ];
+
+    /**
+     * Cómo se nombra la hoja que hay que buscar cuando el paquete vino
+     * escaneado y el sitio se señala a mano. Casi todos los paquetes del
+     * hospital llegan así, de modo que este texto es lo que de verdad guía
+     * a quien atiende la grilla: tiene que reconocer la hoja de un vistazo.
+     */
+    public const HOJAS = [
+        self::ANESTESIA => 'la hoja donde firma el anestesiólogo responsable del procedimiento anestésico',
+        self::PROFESIONAL => 'la hoja donde firma el profesional que realiza el procedimiento',
+        self::PACIENTE => 'la hoja donde el paciente autoriza el procedimiento y el uso de fotografías, videos o registros gráficos',
     ];
 
     public const PENDIENTE = 'pendiente';

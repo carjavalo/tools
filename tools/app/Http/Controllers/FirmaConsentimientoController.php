@@ -143,8 +143,7 @@ class FirmaConsentimientoController extends Controller
             return response()->json([
                 'requiereUbicacion' => true,
                 'message' => 'Este paquete vino escaneado: son imágenes, sin texto que buscar. '
-                    .'Busque la hoja del consentimiento de '
-                    .mb_strtolower(FirmaConsentimiento::ROTULOS[$tipo])
+                    .'Busque '.(FirmaConsentimiento::HOJAS[$tipo] ?? 'la hoja del consentimiento')
                     .' y señale sobre ella dónde van el nombre, el documento y la firma.',
                 'paginasPaquete' => $paginas,
                 'paginaSugerida' => $this->paginaSugerida($tipo, $paginas),
@@ -409,7 +408,12 @@ class FirmaConsentimientoController extends Controller
         $request->validate([
             'paquete' => ['required', 'file', 'mimes:pdf', 'max:'.(RadicarCasoController::PAQUETE_MAX_MB * 1024)],
             'paquete_base' => ['required', 'string', 'max:255'],
-            'firmas' => ['required', 'array', 'min:1', 'max:2'],
+            // Como mucho una por tipo: el navegador rehace el paquete con
+            // todas las firmas vigentes del caso, y de cada tipo solo vale
+            // la última. Atado al número de tipos para que no se quede
+            // corto al aparecer uno nuevo, como pasó al añadir la del
+            // paciente: el tope era 2 y la tercera firma no entraba.
+            'firmas' => ['required', 'array', 'min:1', 'max:'.count(FirmaConsentimiento::TIPOS)],
             'firmas.*' => ['integer'],
         ], [
             'paquete.required' => 'No llegó el PDF con las firmas.',
@@ -489,7 +493,14 @@ class FirmaConsentimientoController extends Controller
 
         $this->limpiarPaqueteIntermedio($caso->codrad, $anterior, $destino);
 
-        return response()->json(['ok' => true]);
+        return response()->json([
+            'ok' => true,
+            // El enlace del paquete lleva pegada la versión del archivo, y el
+            // que tenía la grilla quedó viejo en cuanto se subió este. Se
+            // devuelve el nuevo para que quien acaba de firmar abra el PDF
+            // firmado y no la copia anterior que el navegador guardó.
+            'paqueteUrl' => RadicarCasoController::urlPaquete($destino, $caso->codrad),
+        ]);
     }
 
     /**
@@ -675,13 +686,10 @@ class FirmaConsentimientoController extends Controller
         return $caso;
     }
 
-    /** @return 'anestesia'|'profesional' */
+    /** @return 'anestesia'|'profesional'|'paciente' */
     private function validarTipo(string $tipo): string
     {
-        abort_unless(
-            in_array($tipo, [FirmaConsentimiento::ANESTESIA, FirmaConsentimiento::PROFESIONAL], true),
-            404,
-        );
+        abort_unless(array_key_exists($tipo, FirmaConsentimiento::TIPOS), 404);
 
         return $tipo;
     }

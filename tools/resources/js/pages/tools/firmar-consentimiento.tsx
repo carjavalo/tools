@@ -19,7 +19,7 @@ interface FirmarConsentimientoProps {
     estado: 'pendiente' | 'firmada' | 'vencido' | 'invalido';
     mensaje: string | null;
     token?: string;
-    tipo?: 'anestesia' | 'profesional';
+    tipo?: 'anestesia' | 'profesional' | 'paciente';
     /** Quién firma, tal como lo dice el consentimiento. */
     rotulo?: string;
     codrad?: number;
@@ -98,15 +98,15 @@ function recortarFirma(canvas: HTMLCanvasElement): string | null {
 }
 
 /**
- * Página donde el anestesiólogo o el profesional firma el consentimiento
- * informado: es la que abre el QR de las columnas Firma Anestesia y Firma Prof
- * de la grilla "Ver programados".
+ * Página donde se firma el consentimiento informado: es la que abre el QR de
+ * las columnas Firma Anestesia, Firma Prof y Firma Paciente de la grilla "Ver
+ * programados". La usan el anestesiólogo, el profesional que realiza el
+ * procedimiento y el propio paciente.
  *
  * No pide usuario ni contraseña —quien firma no tiene cuenta en la
  * aplicación—: lo que autoriza es el token del enlace, que vence en horas. Por
  * eso se muestra lo mínimo del paciente: el número de caso, su nombre y su
- * documento, que es lo que el profesional necesita para saber qué está
- * firmando.
+ * documento, que es lo que quien firma necesita para saber qué está firmando.
  *
  * Está pensada para el celular —el recuadro de firma funciona con el dedo— y
  * sirve igual en el computador con el mouse. Mientras no se guarde, la firma se
@@ -116,6 +116,7 @@ export default function FirmarConsentimiento({
     estado,
     mensaje,
     token,
+    tipo,
     rotulo,
     codrad,
     paciente,
@@ -294,7 +295,14 @@ export default function FirmarConsentimiento({
                                     onChange={(e) => setNombre(e.target.value)}
                                     autoComplete="name"
                                     autoCapitalize="characters"
-                                    placeholder="Como aparece en su registro profesional"
+                                    // Al paciente no se le puede pedir el
+                                    // nombre "como aparece en su registro
+                                    // profesional": no tiene.
+                                    placeholder={
+                                        tipo === 'paciente'
+                                            ? 'Como aparece en su documento de identidad'
+                                            : 'Como aparece en su registro profesional'
+                                    }
                                 />
                             </div>
 

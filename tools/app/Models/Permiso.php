@@ -107,6 +107,7 @@ class Permiso extends Model
         // asignar, la columna ni siquiera se muestra.
         ['key' => 'radicar-solicitud-firma-anestesia', 'titulo' => 'Columna Firma Anestesia (Grillas Ver programados)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
         ['key' => 'radicar-solicitud-firma-profesional', 'titulo' => 'Columna Firma Prof (Grillas Ver programados)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        ['key' => 'radicar-solicitud-firma-paciente', 'titulo' => 'Columna Firma Paciente (Grillas Ver programados)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
         // Botón "Subir paquete" del formulario Aplicar Modificaciones: deja
         // subir o reemplazar el PDF del paquete de un caso ya radicado (el
         // mismo de Nueva Radicación / Radicado Hospitalario). Viene apagado.
@@ -164,6 +165,7 @@ class Permiso extends Model
         'radicar-solicitud-seguimiento-endo',
         'radicar-solicitud-firma-anestesia',
         'radicar-solicitud-firma-profesional',
+        'radicar-solicitud-firma-paciente',
         'radicar-solicitud-seguimiento-espe-programa',
         'radicar-solicitud-subir-paquete',
         'radicar-solicitud-sin-paquete',

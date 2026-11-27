@@ -22,11 +22,12 @@ use Illuminate\Support\Facades\Storage;
 // recibir el PDF ya rehecho.
 
 /**
- * Paquete de prueba con la forma del real: tres documentos, el consentimiento
- * del profesional en la página 2 y el anestésico en la 3. El orden importa
- * poco —es justo lo que se quiere probar: que la página se busque por el
- * texto— pero sí que cada bloque lleve arriba el de "quien solicita el
- * consentimiento", que es el que NO debe firmarse aquí.
+ * Paquete de prueba con la forma del real: cuatro documentos, el
+ * consentimiento del profesional en la página 2, el anestésico en la 3 y la
+ * hoja donde autoriza el paciente en la 4. El orden importa poco —es justo lo
+ * que se quiere probar: que la página se busque por el texto— pero sí que cada
+ * bloque lleve arriba el de "quien solicita el consentimiento", que es el que
+ * NO debe firmarse aquí.
  */
 function paqueteConConsentimientos(): string
 {
@@ -82,6 +83,33 @@ function paqueteConConsentimientos(): string
         '',
         '',
         'Debe imprimir este consentimiento informado para firmar manualmente este campo.',
+    ]);
+
+    // La hoja del paciente, tal como viene en el formato: el recuadro de la
+    // firma va ENCIMA del renglón "Firma del paciente:" —los dos renglones en
+    // blanco de abajo— y el documento se pide como "No. Identificacion".
+    $pagina([
+        'AUTORIZACION DEL PROCEDIMIENTO EN LA INSTITUCION :',
+        'De manera libre y voluntaria, autorizo al Hospital Universitario del Valle para que',
+        'realice el procedimiento anestesico propuesto.',
+        'Si, si autorizo',
+        '',
+        'AUTORIZACION PARA OBTENER FOTOGRAFIAS, VIDEOS O REGISTROS GRAFICOS :',
+        'Sabiendo que los registros en la historia clinica pueden incluir fotografias y/o videos que',
+        'permiten observar la evolucion de la enfermedad y cambios con el tratamiento medico o',
+        'quirurgico, autorizo al medico de la especialidad tratante o a otro profesional de la salud',
+        'involucrado en mi tratamiento, a tomar fotografias y/o videos con fines clinicos.',
+        'Esta autorizacion no incluye la toma de fotografias o videos de mis zonas intimas, las',
+        'cuales solo podran ser tomadas con mi consentimiento expreso y por escrito .',
+        '',
+        '',
+        'Firma del paciente:',
+        '',
+        'No. Identificacion:',
+        'Huella indice derecho (si no puede firmar)',
+        '',
+        'PARA PACIENTES QUE NO ESTAN EN CAPACIDAD DE DAR SU CONSENTIMIENTO:',
+        'Marque con una X el motivo por el que un acompanante mayor de edad debe autorizar:',
     ]);
 
     return (string) $pdf->Output('', 'S');
@@ -150,7 +178,10 @@ function casoProgramadoConPaquete(?string $pdf = null): array
     return [$caso, $prog];
 }
 
-/** Rol con las dos columnas de firma asignadas, como quedarían en el Gestor. */
+/**
+ * Rol con las columnas Firma Anestesia y Firma Prof asignadas, como quedarían
+ * en el Gestor. La de Firma Paciente NO: se asigna aparte.
+ */
 function rolQueFirma(string $nombre = 'Coordinacion Quirofano'): Role
 {
     $rol = Role::create(['Nombre' => $nombre, 'Estado' => true]);
@@ -185,7 +216,7 @@ beforeEach(function () {
     Storage::fake('public');
 });
 
-test('la grilla trae las dos columnas de firma, vacías mientras nadie firme', function () {
+test('la grilla trae las tres columnas de firma, vacías mientras nadie firme', function () {
     $admin = User::factory()->create();
     [$caso] = casoProgramadoConPaquete();
 
@@ -196,9 +227,10 @@ test('la grilla trae las dos columnas de firma, vacías mientras nadie firme', f
 
     $fila = collect($rows)->firstWhere('codrad', $caso->codrad);
 
-    expect($fila['firmas'])->toHaveKeys(['anestesia', 'profesional'])
+    expect($fila['firmas'])->toHaveKeys(['anestesia', 'profesional', 'paciente'])
         ->and($fila['firmas']['anestesia']['estado'])->toBeNull()
-        ->and($fila['firmas']['anestesia']['estampada'])->toBeFalse();
+        ->and($fila['firmas']['anestesia']['estampada'])->toBeFalse()
+        ->and($fila['firmas']['paciente']['estado'])->toBeNull();
 });
 
 test('abrir el turno encuentra la página por el texto y entrega el enlace del QR', function () {
@@ -219,7 +251,7 @@ test('abrir el turno encuentra la página por el texto y entrega el enlace del Q
         ->and($datos['url'])->toContain("/tools/firma-consentimiento/{$firma->token}")
         // Las dos ubicaciones se guardan de una vez, aunque solo se firme una:
         // el paquete original es la única oportunidad de leerlas.
-        ->and($firma->ubicaciones)->toHaveKeys(['anestesia', 'profesional'])
+        ->and($firma->ubicaciones)->toHaveKeys(['anestesia', 'profesional', 'paciente'])
         ->and($firma->ubicaciones['profesional']['pagina'])->toBe(2);
 });
 
@@ -283,6 +315,60 @@ test('el navegador recibe de qué paquete partir y qué firmas ponerle, cada una
         ->assertHeader('content-type', 'application/pdf');
 });
 
+test('el paquete no se sirve desde la caché del navegador', function () {
+    $admin = User::factory()->create();
+    [$caso, $prog] = casoProgramadoConPaquete();
+
+    // El enlace del paquete no cambia cuando el archivo sí —firmar lo
+    // reescribe—, así que sin esta cabecera el navegador volvía a mostrar la
+    // copia guardada y la firma recién puesta no aparecía en el PDF.
+    $this->actingAs($admin)
+        ->get("/tools/radicar-solicitud/{$caso->codrad}/paquete")
+        ->assertOk()
+        ->assertHeader('cache-control', 'max-age=0, no-store, private');
+
+    $this->actingAs($admin)
+        ->get("/tools/radicar-solicitud/paquete-firma/{$prog->id}")
+        ->assertOk()
+        ->assertHeader('cache-control', 'max-age=0, no-store, private');
+});
+
+test('al firmar, el enlace del paquete cambia y la grilla pasa a apuntar al PDF nuevo', function () {
+    $admin = User::factory()->create();
+    [$caso, $prog] = casoProgramadoConPaquete();
+
+    $enlaceEnLaGrilla = fn () => collect(
+        $this->actingAs($admin)
+            ->getJson('/tools/radicar-solicitud/programados')
+            ->json('rows')
+    )->firstWhere('codrad', $caso->codrad)['paqueteUrl'];
+
+    $antes = $enlaceEnLaGrilla();
+
+    firmarDesdeElCelular($prog, 'paciente', 'Laura Sofia Martinez', '1007837058', $admin);
+    $firma = FirmaConsentimiento::where('codrad', $caso->codrad)->sole();
+
+    $devuelto = $this->actingAs($admin)
+        ->post("/tools/radicar-solicitud/firma/{$prog->id}", [
+            'paquete' => UploadedFile::fake()->createWithContent('firmado.pdf', paqueteConConsentimientos()),
+            'paquete_base' => basename((string) $caso->paquete),
+            'firmas' => [$firma->id],
+        ])
+        ->assertOk()
+        ->json('paqueteUrl');
+
+    // La dirección del paquete es siempre la misma y el archivo de detrás
+    // cambia al firmar: el navegador no tenía cómo enterarse y seguía
+    // enseñando la copia guardada, sin la firma. El enlace lleva ahora la
+    // versión del archivo, así que cambia con él.
+    expect($devuelto)->not->toBeNull()
+        ->and($devuelto)->toContain("/{$caso->codrad}/paquete")
+        ->and($devuelto)->not->toBe($antes)
+        ->and($enlaceEnLaGrilla())->toBe($devuelto);
+
+    $this->actingAs($admin)->get($devuelto)->assertOk();
+});
+
 test('el paquete que devuelve el navegador reemplaza al del caso y queda en la bitácora', function () {
     $admin = User::factory()->create();
     [$caso, $prog] = casoProgramadoConPaquete();
@@ -313,6 +399,37 @@ test('el paquete que devuelve el navegador reemplaza al del caso y queda en la b
 
     expect(TrazabilidadCaso::where('codrad', $caso->codrad)->where('evento', 'firma')->count())
         ->toBe(1);
+});
+
+test('las tres firmas entran al paquete de una sola vez', function () {
+    $admin = User::factory()->create();
+    [$caso, $prog] = casoProgramadoConPaquete();
+
+    firmarDesdeElCelular($prog, 'anestesia', 'Juan Takeshi Salazar', '1113642429', $admin);
+    firmarDesdeElCelular($prog, 'profesional', 'James Zapata Castano', '1144051653', $admin);
+    firmarDesdeElCelular($prog, 'paciente', 'Laura Sofia Martinez', '1007837058', $admin);
+
+    $firmas = FirmaConsentimiento::where('codrad', $caso->codrad)
+        ->where('estado', FirmaConsentimiento::FIRMADA)
+        ->pluck('id');
+
+    // El navegador rehace el paquete con todas las firmas vigentes y las
+    // manda juntas. Mientras el tope de la validación fue 2, la tercera
+    // tumbaba el envío entero con un 422 y la firma no entraba al PDF.
+    $this->actingAs($admin)
+        ->post("/tools/radicar-solicitud/firma/{$prog->id}", [
+            'paquete' => UploadedFile::fake()->createWithContent('firmado.pdf', paqueteConConsentimientos()),
+            'paquete_base' => basename((string) $caso->paquete),
+            'firmas' => $firmas->all(),
+        ])
+        ->assertOk();
+
+    expect($firmas)->toHaveCount(3)
+        ->and(FirmaConsentimiento::whereIn('id', $firmas)->whereNull('estampada_at')->count())
+        ->toBe(0)
+        // Una anotación en la bitácora por firma, no una por paquete.
+        ->and(TrazabilidadCaso::where('codrad', $caso->codrad)->where('evento', 'firma')->count())
+        ->toBe(3);
 });
 
 test('si otro usuario cambió el paquete mientras tanto, no se pisa', function () {
@@ -547,7 +664,74 @@ test('en un escaneado se puede señalar sobre la página dónde va cada dato', f
     ]);
 });
 
-test('las dos columnas se asignan por separado en el Gestor de Permisos', function () {
+test('la hoja donde autoriza el paciente se ubica por su texto, y ahí se firma encima del renglón', function () {
+    $admin = User::factory()->create();
+    [$caso, $prog] = casoProgramadoConPaquete();
+
+    $this->actingAs($admin)
+        ->postJson("/tools/radicar-solicitud/firma/{$prog->id}/paciente")
+        ->assertOk();
+
+    $firma = FirmaConsentimiento::where('codrad', $caso->codrad)->sole();
+    $sitio = $firma->ubicaciones['paciente'];
+
+    expect($firma->pagina)->toBe(4)
+        ->and($firma->origen_pagina)->toBe('texto')
+        // En esta hoja se firma en el recuadro que queda ENCIMA del renglón
+        // "Firma del paciente:", y no debajo como en los otros dos bloques.
+        ->and($sitio['sobre'])->toBeTrue()
+        // El techo es el renglón impreso que la firma no debe tapar.
+        ->and($sitio['techo'])->toBeGreaterThan($sitio['firma'][1])
+        // La hoja no tiene renglón "Nombre": el nombre se escribe en el
+        // mismo de la firma, a su derecha.
+        ->and($sitio['nombre'])->toBe($sitio['firma'])
+        ->and($sitio['documento'])->not->toBeNull()
+        // Y los otros dos bloques se leyeron igual que siempre.
+        ->and($firma->ubicaciones['anestesia']['pagina'])->toBe(3)
+        ->and($firma->ubicaciones['anestesia']['sobre'])->toBeFalse();
+});
+
+test('el paciente firma desde el celular y el navegador recibe dónde va su firma', function () {
+    $admin = User::factory()->create();
+    [, $prog] = casoProgramadoConPaquete();
+
+    firmarDesdeElCelular($prog, 'paciente', 'Laura Sofia Martinez Rodriguez', '1007837058', $admin);
+
+    $firmas = $this->actingAs($admin)
+        ->getJson("/tools/radicar-solicitud/firma/{$prog->id}")
+        ->assertOk()
+        ->json('firmas');
+
+    $delPaciente = collect($firmas)->firstWhere('tipo', 'paciente');
+
+    expect($delPaciente['rotulo'])->toBe('Paciente que autoriza el procedimiento')
+        // El servidor lo guarda en mayúsculas, igual que el formato impreso.
+        ->and($delPaciente['nombre'])->toBe('LAURA SOFIA MARTINEZ RODRIGUEZ')
+        ->and($delPaciente['documento'])->toBe('1007837058')
+        ->and($delPaciente['ubicacion']['pagina'])->toBe(4)
+        ->and($delPaciente['ubicacion']['sobre'])->toBeTrue();
+});
+
+test('en un paquete escaneado, el aviso dice qué hoja del paciente hay que buscar', function () {
+    $admin = User::factory()->create();
+    [, $prog] = casoProgramadoConPaquete(paqueteEscaneado(20));
+
+    $datos = $this->actingAs($admin)
+        ->postJson("/tools/radicar-solicitud/firma/{$prog->id}/paciente")
+        ->assertOk()
+        ->assertJsonPath('requiereUbicacion', true)
+        ->json();
+
+    // Así vienen casi todos los paquetes del hospital, de modo que este
+    // aviso es lo que de verdad lleva al usuario a la hoja correcta.
+    expect($datos['message'])->toContain('el paciente autoriza el procedimiento')
+        // El visor abre por la página aproximada del formato; es solo el
+        // punto de partida, porque en cuanto alguien señale una se aprende.
+        ->and($datos['paginaSugerida'])
+        ->toBe(FirmaConsentimiento::PAGINA_APROXIMADA[FirmaConsentimiento::PACIENTE]);
+});
+
+test('las tres columnas se asignan por separado en el Gestor de Permisos', function () {
     $claves = collect(Permiso::VISTAS)->pluck('key')->values();
 
     // Van justo después de los botones que abren las grillas de programados.
@@ -555,9 +739,28 @@ test('las dos columnas se asignan por separado en el Gestor de Permisos', functi
         ->toBe($claves->search('radicar-solicitud-ver-programados-endo') + 1)
         ->and($claves->search('radicar-solicitud-firma-profesional'))
         ->toBe($claves->search('radicar-solicitud-firma-anestesia') + 1)
+        ->and($claves->search('radicar-solicitud-firma-paciente'))
+        ->toBe($claves->search('radicar-solicitud-firma-profesional') + 1)
         // Vienen apagadas: hacen cambiar un documento clínico.
         ->and(Permiso::VISTAS_OPT_IN)->toContain('radicar-solicitud-firma-anestesia')
-        ->and(Permiso::VISTAS_OPT_IN)->toContain('radicar-solicitud-firma-profesional');
+        ->and(Permiso::VISTAS_OPT_IN)->toContain('radicar-solicitud-firma-profesional')
+        ->and(Permiso::VISTAS_OPT_IN)->toContain('radicar-solicitud-firma-paciente');
+});
+
+test('tener las columnas de los profesionales no abre la del paciente', function () {
+    $rol = rolQueFirma('Quirofano Sin Paciente');
+    $usuario = User::factory()->create(['rol' => $rol->Nombre]);
+    [, $prog] = casoProgramadoConPaquete();
+
+    $this->actingAs($usuario)
+        ->postJson("/tools/radicar-solicitud/firma/{$prog->id}/paciente")
+        ->assertForbidden();
+
+    Permiso::create(['role_id' => $rol->id, 'vista' => 'radicar-solicitud-firma-paciente', 'ver' => true]);
+
+    $this->actingAs($usuario)
+        ->postJson("/tools/radicar-solicitud/firma/{$prog->id}/paciente")
+        ->assertOk();
 });
 
 test('sin la sub-vista asignada no se puede pedir ni aplicar la firma', function () {

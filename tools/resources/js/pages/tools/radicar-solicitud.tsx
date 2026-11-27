@@ -40,6 +40,7 @@ import {
     ChevronDown,
     ChevronLeft,
     ChevronRight,
+    ExternalLink,
     Eye,
     FilePlus2,
     FileSpreadsheet,
@@ -176,14 +177,14 @@ interface ProgramadoRow {
     quirofanoId: number | null;
     paqueteUrl: string | null;
     cotizaciones: { id: number; tercero: string; url: string }[];
-    // Estado de las columnas Firma Anestesia y Firma Prof. Siempre vienen las
-    // dos llaves, firmadas o no.
+    // Estado de las columnas Firma Anestesia, Firma Prof y Firma Paciente.
+    // Siempre vienen las tres llaves, firmadas o no.
     firmas: Record<TipoFirma, EstadoFirma>;
     observaciones: string;
 }
 
-/** Las dos firmas del consentimiento informado que se piden desde la grilla. */
-type TipoFirma = 'anestesia' | 'profesional';
+/** Las firmas del consentimiento informado que se piden desde la grilla. */
+type TipoFirma = 'anestesia' | 'profesional' | 'paciente';
 
 /** Cómo va una firma en el Excel de la grilla, donde no caben los botones. */
 const textoFirmaExcel = (f: EstadoFirma | undefined): string =>
@@ -212,24 +213,37 @@ interface EstadoFirma {
     estampada: boolean;
 }
 
-/** Título de cada columna de firma, a quién le toca y con qué permiso. */
+/**
+ * Título de cada columna de firma, a quién le toca, con qué permiso y bajo
+ * qué llave se ordena. Van en este orden en la grilla, antes de Cotización.
+ */
 const FIRMAS: {
     tipo: TipoFirma;
+    col: ColProgramados;
     columna: string;
     quien: string;
     permiso: string;
 }[] = [
     {
         tipo: 'anestesia',
+        col: 'firmaAnestesia',
         columna: 'Firma Anestesia',
-        quien: 'el anestesiólogo responsable del procedimiento anestésico',
+        quien: 'anestesiólogo responsable del procedimiento anestésico',
         permiso: 'radicar-solicitud-firma-anestesia',
     },
     {
         tipo: 'profesional',
+        col: 'firmaProfesional',
         columna: 'Firma Prof',
-        quien: 'el profesional que realiza el procedimiento',
+        quien: 'profesional que realiza el procedimiento',
         permiso: 'radicar-solicitud-firma-profesional',
+    },
+    {
+        tipo: 'paciente',
+        col: 'firmaPaciente',
+        columna: 'Firma Paciente',
+        quien: 'paciente',
+        permiso: 'radicar-solicitud-firma-paciente',
     },
 ];
 
@@ -1164,6 +1178,7 @@ type ColProgramados =
     | 'paquete'
     | 'firmaAnestesia'
     | 'firmaProfesional'
+    | 'firmaPaciente'
     | 'cotizacion'
     | 'observaciones';
 
@@ -1185,6 +1200,8 @@ const valorOrdenProgramado = (
             return textoOrden(r.firmas?.anestesia?.estado);
         case 'firmaProfesional':
             return textoOrden(r.firmas?.profesional?.estado);
+        case 'firmaPaciente':
+            return textoOrden(r.firmas?.paciente?.estado);
         case 'cotizacion':
             return textoOrden(
                 r.cotizaciones.map((c) => c.tercero || 'Ver PDF').join(', '),
@@ -1447,7 +1464,7 @@ function CeldaFirma({
                 <button
                     type="button"
                     onClick={onFirmar}
-                    title={`Volver a generar el QR para que ${quien} firme de nuevo`}
+                    title={`Volver a generar el QR para que el ${quien} firme de nuevo`}
                     className="text-xs text-[#2d3e83] hover:underline dark:text-white"
                 >
                     Volver a firmar
@@ -1460,7 +1477,7 @@ function CeldaFirma({
         <button
             type="button"
             onClick={onFirmar}
-            title={`Mostrar el QR para que ${quien} firme el consentimiento`}
+            title={`Mostrar el QR para que el ${quien} firme el consentimiento`}
             className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors hover:bg-muted ${
                 firma?.estado === 'pendiente'
                     ? 'border-amber-300 text-amber-700 dark:text-amber-400'
@@ -2505,6 +2522,10 @@ export default function RadicarSolicitud({
     const [firmaQr, setFirmaQr] = useState<string | null>(null);
     const [firmaExpira, setFirmaExpira] = useState<string | null>(null);
     const [firmaHecha, setFirmaHecha] = useState<EstadoFirma | null>(null);
+    // Enlace al paquete que acaba de quedar firmado. Lo devuelve el servidor
+    // al recibirlo y lleva pegada la versión del archivo nuevo: el de la
+    // grilla apunta al de antes, y abrirlo sacaría el PDF sin la firma.
+    const [firmaPaqueteUrl, setFirmaPaqueteUrl] = useState<string | null>(null);
     // En qué va el escrito de las firmas dentro del PDF (null = no está en
     // ello). Se hace aquí, en el navegador, y puede tardar en un paquete
     // grande, así que se le cuenta al usuario.
@@ -3729,6 +3750,7 @@ export default function RadicarSolicitud({
         setFirmaExpira(null);
         setFirmaCopia(null);
         setFirmaHecha(null);
+        setFirmaPaqueteUrl(null);
         setFirmaPidePagina(false);
         setFirmaAviso(null);
         setFirmaPagina('');
@@ -3850,8 +3872,18 @@ export default function RadicarSolicitud({
                 return;
             }
 
+            const nuevo = await guardado
+                .json()
+                .catch(() => null as { paqueteUrl?: string | null } | null);
+
             setFirmaHecha({ ...firma, estampada: true });
-            marcarFirmaEnGrilla(r.codrad, tipo, { ...firma, estampada: true });
+            setFirmaPaqueteUrl(nuevo?.paqueteUrl ?? null);
+            marcarFirmaEnGrilla(
+                r.codrad,
+                tipo,
+                { ...firma, estampada: true },
+                nuevo?.paqueteUrl ?? null,
+            );
         } catch {
             setFirmaError(
                 'No fue posible escribir las firmas en el PDF. Revise su conexión e intente de nuevo.',
@@ -3861,16 +3893,24 @@ export default function RadicarSolicitud({
         }
     };
 
-    // Deja la grilla al día sin volver a pedirla entera.
+    // Deja la grilla al día sin volver a pedirla entera. El enlace del
+    // paquete también cambia al estampar —lleva la versión del archivo— y hay
+    // que renovarlo en todas las filas del caso, o el botón "Ver PDF" seguiría
+    // abriendo el paquete de antes de la firma.
     const marcarFirmaEnGrilla = (
         codrad: number,
         tipo: TipoFirma,
         estado: EstadoFirma,
+        paqueteUrl?: string | null,
     ) =>
         setProgramadosRows((rows) =>
             rows.map((f) =>
                 f.codrad === codrad
-                    ? { ...f, firmas: { ...f.firmas, [tipo]: estado } }
+                    ? {
+                          ...f,
+                          firmas: { ...f.firmas, [tipo]: estado },
+                          paqueteUrl: paqueteUrl ?? f.paqueteUrl,
+                      }
                     : f,
             ),
         );
@@ -4183,6 +4223,7 @@ export default function RadicarSolicitud({
             Paquete: r.paqueteUrl ? 'Sí' : 'No',
             'Firma Anestesia': textoFirmaExcel(r.firmas?.anestesia),
             'Firma Prof': textoFirmaExcel(r.firmas?.profesional),
+            'Firma Paciente': textoFirmaExcel(r.firmas?.paciente),
             'Cotizaciones (PDF)': r.cotizaciones.length,
             'Cotizaciones (terceros)': r.cotizaciones
                 .map((c) => c.tercero)
@@ -5923,9 +5964,10 @@ export default function RadicarSolicitud({
     // Botones "Ver programados" sueltos (barra de pestañas): dan cada grilla a
     // quien no tiene el formulario que la lleva. Hay que asignarlos en el
     // Gestor de Permisos.
-    // Columnas Firma Anestesia y Firma Prof: cada una tiene su sub-vista en el
-    // Gestor de Permisos y hay que asignarla expresamente. Sin asignar, la
-    // columna ni se muestra: cambia un documento clínico y no se reparte sola.
+    // Columnas Firma Anestesia, Firma Prof y Firma Paciente: cada una tiene su
+    // sub-vista en el Gestor de Permisos y hay que asignarla expresamente. Sin
+    // asignar, la columna ni se muestra: cambia un documento clínico y no se
+    // reparte sola.
     const firmasVisibles = FIRMAS.filter(
         (f) => esSuperAdmin || permisosUsuario[f.permiso]?.ver === true,
     );
@@ -11725,12 +11767,7 @@ export default function RadicarSolicitud({
                                             // asignadas en el Gestor.
                                             ...firmasVisibles.map(
                                                 (f) =>
-                                                    [
-                                                        f.tipo === 'anestesia'
-                                                            ? 'firmaAnestesia'
-                                                            : 'firmaProfesional',
-                                                        f.columna,
-                                                    ] as [
+                                                    [f.col, f.columna] as [
                                                         ColProgramados,
                                                         string,
                                                     ],
@@ -12208,6 +12245,25 @@ export default function RadicarSolicitud({
                                     La firma ya quedó dentro del PDF del
                                     paquete.
                                 </p>
+                                {/* El enlace es el que devolvió el servidor
+                                    al recibir el paquete firmado: lleva la
+                                    versión de ese archivo, de modo que abre
+                                    el PDF de ahora y no la copia que el
+                                    navegador tuviera guardada. */}
+                                {(firmaPaqueteUrl ?? firmaRow?.paqueteUrl) && (
+                                    <a
+                                        href={
+                                            (firmaPaqueteUrl ??
+                                                firmaRow?.paqueteUrl) as string
+                                        }
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="inline-flex items-center gap-1 font-medium underline underline-offset-2"
+                                    >
+                                        <FileText className="size-4" />
+                                        Ver el PDF firmado
+                                    </a>
+                                )}
                             </div>
                         )}
 
@@ -12218,14 +12274,15 @@ export default function RadicarSolicitud({
                         firmaQr && (
                             <div className="space-y-3">
                                 <p className="text-sm text-muted-foreground">
-                                    Muéstrele este código a{' '}
+                                    Muéstrele este código al{' '}
                                     {
                                         FIRMAS.find((f) => f.tipo === firmaTipo)
                                             ?.quien
                                     }
                                     . Al escanearlo con la cámara del celular
                                     podrá escribir su nombre, su documento y
-                                    firmar con el dedo.
+                                    firmar con el dedo. Si está a su lado, «Ir»
+                                    abre esa misma página en esta pantalla.
                                 </p>
 
                                 <div className="flex justify-center">
@@ -12257,6 +12314,28 @@ export default function RadicarSolicitud({
                                             {firmaCopia === 'copiado'
                                                 ? 'Copiado'
                                                 : 'Copiar'}
+                                        </Button>
+                                        {/* La tercera manera de llegar al
+                                            formulario, para cuando quien firma
+                                            está al lado: ni escanear ni
+                                            mandarle el enlace, se abre aquí
+                                            mismo y firma con el ratón. Va en
+                                            pestaña aparte a propósito: este
+                                            modal se queda esperando la firma
+                                            y la estampa en cuanto llega. */}
+                                        <Button
+                                            asChild
+                                            variant="outline"
+                                            title="Abrir aquí mismo la página donde se firma, en otra pestaña"
+                                        >
+                                            <a
+                                                href={firmaUrl ?? '#'}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                            >
+                                                <ExternalLink className="size-4" />
+                                                Ir
+                                            </a>
                                         </Button>
                                     </div>
 
