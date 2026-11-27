@@ -216,6 +216,10 @@ interface EstadoFirma {
 /**
  * Título de cada columna de firma, a quién le toca, con qué permiso y bajo
  * qué llave se ordena. Van en este orden en la grilla, antes de Cotización.
+ *
+ * 'permiso' es la sub-vista de la grilla de cirugía; las otras tres llevan
+ * la grilla pegada al final ('-hemo', '-cvascular', '-endo'), que es como
+ * se asignan por separado en el Gestor de Permisos.
  */
 const FIRMAS: {
     tipo: TipoFirma;
@@ -5968,8 +5972,18 @@ export default function RadicarSolicitud({
     // sub-vista en el Gestor de Permisos y hay que asignarla expresamente. Sin
     // asignar, la columna ni se muestra: cambia un documento clínico y no se
     // reparte sola.
+    //
+    // Y una por grilla: las de Hemo, Cvascular y Endoscopia llevan la grilla
+    // pegada a la llave, porque quien atiende cada servicio no es el mismo y
+    // el consentimiento que se firma tampoco.
     const firmasVisibles = FIRMAS.filter(
-        (f) => esSuperAdmin || permisosUsuario[f.permiso]?.ver === true,
+        (f) =>
+            esSuperAdmin ||
+            permisosUsuario[
+                programadosTipo === 'cirugia'
+                    ? f.permiso
+                    : `${f.permiso}-${programadosTipo}`
+            ]?.ver === true,
     );
 
     const puedeBotonProgramados =

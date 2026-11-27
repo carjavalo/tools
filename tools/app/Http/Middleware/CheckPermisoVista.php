@@ -79,16 +79,22 @@ class CheckPermisoVista
             // clínico y no se reparten solas. Las rutas que no dicen de qué
             // firma se trata —las que rehacen el paquete— las abre cualquiera
             // de las tres.
+            //
+            // Y cada grilla tiene las suyas: la que manda es la de la grilla
+            // donde sale la fila, que la fija el Estado QX de la programación
+            // y no quien hace la petición. Si no, tener la columna en cirugía
+            // dejaría firmar los consentimientos de Hemodinamia.
             if ($sub === 'firma') {
                 $tipo = $request->segment(5);
+                $sufijo = $this->sufijoGrillaFirma($sub4);
                 $vistas = match ($tipo) {
-                    'anestesia' => ['radicar-solicitud-firma-anestesia'],
-                    'profesional' => ['radicar-solicitud-firma-profesional'],
-                    'paciente' => ['radicar-solicitud-firma-paciente'],
+                    'anestesia' => ['radicar-solicitud-firma-anestesia'.$sufijo],
+                    'profesional' => ['radicar-solicitud-firma-profesional'.$sufijo],
+                    'paciente' => ['radicar-solicitud-firma-paciente'.$sufijo],
                     default => [
-                        'radicar-solicitud-firma-anestesia',
-                        'radicar-solicitud-firma-profesional',
-                        'radicar-solicitud-firma-paciente',
+                        'radicar-solicitud-firma-anestesia'.$sufijo,
+                        'radicar-solicitud-firma-profesional'.$sufijo,
+                        'radicar-solicitud-firma-paciente'.$sufijo,
                     ],
                 };
 
@@ -362,6 +368,26 @@ class CheckPermisoVista
             : (! $form || $form->ver);
 
         return $formularioPermitido || ($btn && $btn->ver);
+    }
+
+    /**
+     * Terminación de las sub-vistas de firma que gobiernan esta programación:
+     * '-hemo', '-cvascular', '-endo' o nada para la grilla de cirugía.
+     *
+     * La grilla la fija el Estado QX de la programación, de modo que un rol
+     * con la columna en cirugía no puede firmar un consentimiento que sale en
+     * la grilla de Hemodinamia. Si la programación no existe —o es de la otra
+     * sede— se cae a cirugía y el controlador responde el 404.
+     */
+    private function sufijoGrillaFirma(?string $programacionId): string
+    {
+        if ($programacionId === null || ! ctype_digit($programacionId)) {
+            return '';
+        }
+
+        $grilla = ProgramacionCaso::find($programacionId)?->tipoGrilla();
+
+        return in_array($grilla, ['hemo', 'cvascular', 'endo'], true) ? '-'.$grilla : '';
     }
 
     /**

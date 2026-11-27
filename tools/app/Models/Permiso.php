@@ -99,15 +99,30 @@ class Permiso extends Model
         ['key' => 'radicar-solicitud-ver-programados-hemo', 'titulo' => 'Botón Ver programados Hemo (Formulario Aplicar Modificaciones Hemo)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver', 'editar', 'borrar']],
         ['key' => 'radicar-solicitud-ver-programados-cvascular', 'titulo' => 'Botón Ver prog Cvascular (Formulario Aplicar Modificaciones Cvascular)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver', 'editar', 'borrar']],
         ['key' => 'radicar-solicitud-ver-programados-endo', 'titulo' => 'Botón Ver prog Endoscopia (Formulario Aplicar Modificaciones Endoscopia)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver', 'editar', 'borrar']],
-        // Columnas Firma Anestesia y Firma Prof de las grillas "Ver
-        // programados" (las cuatro): el QR con el que el anestesiólogo o el
-        // profesional firman el consentimiento desde su celular y la firma
+        // Columnas Firma Anestesia, Firma Prof y Firma Paciente de las grillas
+        // "Ver programados": el QR con el que el anestesiólogo, el profesional
+        // o el paciente firman el consentimiento desde su celular, y la firma
         // queda dentro del PDF del paquete. Vienen apagadas: hacen cambiar un
         // documento clínico, así que hay que asignarlas expresamente. Sin
         // asignar, la columna ni siquiera se muestra.
-        ['key' => 'radicar-solicitud-firma-anestesia', 'titulo' => 'Columna Firma Anestesia (Grillas Ver programados)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
-        ['key' => 'radicar-solicitud-firma-profesional', 'titulo' => 'Columna Firma Prof (Grillas Ver programados)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
-        ['key' => 'radicar-solicitud-firma-paciente', 'titulo' => 'Columna Firma Paciente (Grillas Ver programados)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        //
+        // Van por grilla y no de una vez para las cuatro: quien atiende
+        // Hemodinamia no es quien atiende cirugía, y el consentimiento que se
+        // firma en cada una es de un servicio distinto. La grilla de una
+        // programación la fija su Estado QX, así que la llave que manda es la
+        // de la grilla donde aparece la fila, no la de donde se pida.
+        ['key' => 'radicar-solicitud-firma-anestesia', 'titulo' => 'Columna Firma Anestesia (Grilla Ver programados)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        ['key' => 'radicar-solicitud-firma-profesional', 'titulo' => 'Columna Firma Prof (Grilla Ver programados)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        ['key' => 'radicar-solicitud-firma-paciente', 'titulo' => 'Columna Firma Paciente (Grilla Ver programados)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        ['key' => 'radicar-solicitud-firma-anestesia-hemo', 'titulo' => 'Columna Firma Anestesia (Grilla Ver programados Hemo)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        ['key' => 'radicar-solicitud-firma-profesional-hemo', 'titulo' => 'Columna Firma Prof (Grilla Ver programados Hemo)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        ['key' => 'radicar-solicitud-firma-paciente-hemo', 'titulo' => 'Columna Firma Paciente (Grilla Ver programados Hemo)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        ['key' => 'radicar-solicitud-firma-anestesia-cvascular', 'titulo' => 'Columna Firma Anestesia (Grilla Ver prog Cvascular)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        ['key' => 'radicar-solicitud-firma-profesional-cvascular', 'titulo' => 'Columna Firma Prof (Grilla Ver prog Cvascular)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        ['key' => 'radicar-solicitud-firma-paciente-cvascular', 'titulo' => 'Columna Firma Paciente (Grilla Ver prog Cvascular)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        ['key' => 'radicar-solicitud-firma-anestesia-endo', 'titulo' => 'Columna Firma Anestesia (Grilla Ver prog Endoscopia)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        ['key' => 'radicar-solicitud-firma-profesional-endo', 'titulo' => 'Columna Firma Prof (Grilla Ver prog Endoscopia)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        ['key' => 'radicar-solicitud-firma-paciente-endo', 'titulo' => 'Columna Firma Paciente (Grilla Ver prog Endoscopia)', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
         // Botón "Subir paquete" del formulario Aplicar Modificaciones: deja
         // subir o reemplazar el PDF del paquete de un caso ya radicado (el
         // mismo de Nueva Radicación / Radicado Hospitalario). Viene apagado.
@@ -166,6 +181,15 @@ class Permiso extends Model
         'radicar-solicitud-firma-anestesia',
         'radicar-solicitud-firma-profesional',
         'radicar-solicitud-firma-paciente',
+        'radicar-solicitud-firma-anestesia-hemo',
+        'radicar-solicitud-firma-profesional-hemo',
+        'radicar-solicitud-firma-paciente-hemo',
+        'radicar-solicitud-firma-anestesia-cvascular',
+        'radicar-solicitud-firma-profesional-cvascular',
+        'radicar-solicitud-firma-paciente-cvascular',
+        'radicar-solicitud-firma-anestesia-endo',
+        'radicar-solicitud-firma-profesional-endo',
+        'radicar-solicitud-firma-paciente-endo',
         'radicar-solicitud-seguimiento-espe-programa',
         'radicar-solicitud-subir-paquete',
         'radicar-solicitud-sin-paquete',

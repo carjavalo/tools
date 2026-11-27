@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\EstRadisecundario;
 use App\Models\FirmaConsentimiento;
 use App\Models\Permiso;
 use App\Models\ProgramacionCaso;
@@ -745,6 +746,50 @@ test('las tres columnas se asignan por separado en el Gestor de Permisos', funct
         ->and(Permiso::VISTAS_OPT_IN)->toContain('radicar-solicitud-firma-anestesia')
         ->and(Permiso::VISTAS_OPT_IN)->toContain('radicar-solicitud-firma-profesional')
         ->and(Permiso::VISTAS_OPT_IN)->toContain('radicar-solicitud-firma-paciente');
+});
+
+test('cada grilla de programados tiene sus tres columnas de firma en el Gestor', function () {
+    $claves = collect(Permiso::VISTAS)->pluck('key')->values();
+
+    foreach (['hemo', 'cvascular', 'endo'] as $grilla) {
+        foreach (['anestesia', 'profesional', 'paciente'] as $columna) {
+            $clave = "radicar-solicitud-firma-{$columna}-{$grilla}";
+
+            expect($claves->all())->toContain($clave)
+                // Apagadas igual que las de cirugía: cambian un documento
+                // clínico y no se reparten solas.
+                ->and(Permiso::VISTAS_OPT_IN)->toContain($clave);
+        }
+    }
+
+    // Las doce van seguidas, detrás de los botones que abren las grillas, para
+    // que en el Gestor se lean como un bloque.
+    expect($claves->search('radicar-solicitud-firma-paciente-endo'))
+        ->toBe($claves->search('radicar-solicitud-firma-anestesia') + 11);
+});
+
+test('la columna de cirugía no deja firmar lo que sale en la grilla de Hemodinamia', function () {
+    $rol = Role::create(['Nombre' => 'Solo Cirugia', 'Estado' => true]);
+    Permiso::create(['role_id' => $rol->id, 'vista' => 'radicar-solicitud', 'ver' => true]);
+    Permiso::create(['role_id' => $rol->id, 'vista' => 'radicar-solicitud-firma-anestesia', 'ver' => true]);
+    $usuario = User::factory()->create(['rol' => 'Solo Cirugia']);
+
+    [, $prog] = casoProgramadoConPaquete();
+    $hemo = EstRadisecundario::create(['Nombre' => 'Programado x Hemodinamia', 'Estado' => true]);
+    $prog->update(['codestsecundario' => (string) $hemo->id]);
+
+    // La grilla donde sale la fila la fija su Estado QX, no quien pide la
+    // firma: con la columna de cirugía no se llega al consentimiento de
+    // Hemodinamia por más que se conozca el id de la programación.
+    $this->actingAs($usuario)
+        ->postJson("/tools/radicar-solicitud/firma/{$prog->id}/anestesia")
+        ->assertForbidden();
+
+    Permiso::create(['role_id' => $rol->id, 'vista' => 'radicar-solicitud-firma-anestesia-hemo', 'ver' => true]);
+
+    $this->actingAs($usuario)
+        ->postJson("/tools/radicar-solicitud/firma/{$prog->id}/anestesia")
+        ->assertOk();
 });
 
 test('tener las columnas de los profesionales no abre la del paciente', function () {
