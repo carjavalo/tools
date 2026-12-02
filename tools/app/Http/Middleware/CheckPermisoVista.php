@@ -43,18 +43,23 @@ class CheckPermisoVista
             return $this->denegar($request, 'ver');
         }
 
-        // Botón "Importar Censo Hospitalario" de Gestión de Usuarios: se rige
-        // solo por su sub-vista y hay que asignarla expresamente al rol.
-        if ($vista === 'gestion-usuarios' && $request->segment(3) === 'importar-censo') {
-            $permisoCenso = Permiso::where('role_id', $role->id)
-                ->where('vista', 'gestion-usuarios-importar-censo')
-                ->first();
+        // Botones "Importar Censo Hospitalario" e "Importar usuarios Nuevos"
+        // de Gestión de Usuarios: cada uno se rige solo por su sub-vista y hay
+        // que asignarla expresamente al rol.
+        if ($vista === 'gestion-usuarios') {
+            $subVista = match ($request->segment(3)) {
+                'importar-censo' => 'gestion-usuarios-importar-censo',
+                'importar-usuarios' => 'gestion-usuarios-importar-usuarios',
+                default => null,
+            };
 
-            if (! $permisoCenso || ! $permisoCenso->ver) {
-                return $this->denegar($request, 'ver');
+            if ($subVista !== null) {
+                if (! $this->asignada($role->id, $subVista)) {
+                    return $this->denegar($request, 'ver');
+                }
+
+                return $next($request);
             }
-
-            return $next($request);
         }
 
         // Pestañas de Radicar Solicitud: sus endpoints se rigen además por el

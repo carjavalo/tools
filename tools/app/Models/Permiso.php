@@ -132,6 +132,12 @@ class Permiso extends Model
         // subir paquete" y viene apagado: solo el Super Admin lo tiene hasta
         // que se asigne a un rol.
         ['key' => 'gestion-usuarios-importar-censo', 'titulo' => 'Boton Importar Censo Hospitalario', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
+        // Botón "Importar usuarios Nuevos" de Gestión de Usuarios: carga como
+        // pacientes las filas de un archivo propio (NUMERO DE DOCUMENTO,
+        // NOMBRE DEL PACIENTE, EPS, TIPO DE DOCUMENTO y NUMERO TELEFONICO).
+        // Va justo debajo de "Boton Importar Censo Hospitalario" y viene
+        // apagado: solo el Super Admin lo tiene hasta que se asigne a un rol.
+        ['key' => 'gestion-usuarios-importar-usuarios', 'titulo' => 'Boton Importar usuarios Nuevos', 'grupo' => 'Radicar Solicitud — Pestañas', 'acciones' => ['ver']],
         // Filtro "Usuarios por rol" de Gestión de Usuarios: muestra cuántos
         // usuarios hay por rol y deja filtrar el listado por cada uno. Va justo
         // debajo de "Boton Importar Censo Hospitalario" y viene apagado: solo
@@ -197,6 +203,7 @@ class Permiso extends Model
         'radicar-solicitud-borrar-caso',
         'radicar-solicitud-seguimiento-radicados',
         'gestion-usuarios-importar-censo',
+        'gestion-usuarios-importar-usuarios',
         'gestion-usuarios-conteo-roles',
     ];
 

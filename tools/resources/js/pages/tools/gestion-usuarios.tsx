@@ -1,4 +1,5 @@
 import ImportarCensoDialog from '@/components/importar-censo-dialog';
+import ImportarUsuariosDialog from '@/components/importar-usuarios-dialog';
 import InputError from '@/components/input-error';
 import { Button } from '@/components/ui/button';
 import {
@@ -176,6 +177,12 @@ export default function GestionUsuarios({
         auth.user?.rol === 'Super Admin' ||
         auth.permisos?.['gestion-usuarios-importar-censo']?.ver === true;
     const [censoOpen, setCensoOpen] = useState(false);
+    // Botón Importar usuarios Nuevos: igual que el del censo, hay que
+    // asignarlo expresamente en el Gestor de Permisos.
+    const puedeImportarUsuarios =
+        auth.user?.rol === 'Super Admin' ||
+        auth.permisos?.['gestion-usuarios-importar-usuarios']?.ver === true;
+    const [usuariosOpen, setUsuariosOpen] = useState(false);
     const [search, setSearch] = useState(filters.search ?? '');
     const [exportando, setExportando] = useState(false);
     const didMount = useRef(false);
@@ -437,6 +444,16 @@ export default function GestionUsuarios({
                         </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                        {puedeImportarUsuarios && (
+                            <Button
+                                variant="outline"
+                                onClick={() => setUsuariosOpen(true)}
+                                className="gap-2"
+                            >
+                                <Upload className="size-4" />
+                                Importar usuarios Nuevos
+                            </Button>
+                        )}
                         {puedeImportarCenso && (
                             <Button
                                 variant="outline"
@@ -1094,6 +1111,11 @@ export default function GestionUsuarios({
             </Dialog>
 
             <ImportarCensoDialog open={censoOpen} onOpenChange={setCensoOpen} />
+
+            <ImportarUsuariosDialog
+                open={usuariosOpen}
+                onOpenChange={setUsuariosOpen}
+            />
 
             {/* Diálogo Ver */}
             <Dialog

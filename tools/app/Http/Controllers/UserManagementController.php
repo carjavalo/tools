@@ -28,6 +28,9 @@ class UserManagementController extends Controller
     /** Filas del Censo Hospitalario que se procesan por petición. */
     public const LOTE_CENSO = 100;
 
+    /** Filas del archivo de usuarios nuevos que se procesan por petición. */
+    public const LOTE_USUARIOS = 100;
+
     /** Columnas del listado y de la exportación a Excel. */
     private const COLUMNAS_LISTADO = [
         'id',
@@ -300,6 +303,196 @@ class UserManagementController extends Controller
         ksort($resultados);
 
         return response()->json([...$resumen, 'resultados' => array_values($resultados)]);
+    }
+
+    /**
+     * Importa un lote de pacientes nuevos desde un archivo propio (no el censo).
+     *
+     * El navegador lee el archivo y ubica las columnas por su encabezado
+     * (NUMERO DE DOCUMENTO, NOMBRE DEL PACIENTE, EPS, TIPO DE DOCUMENTO y
+     * NUMERO TELEFONICO) y manda las filas en lotes. Las reglas se aplican aquí:
+     *  - El documento que ya está en users se ignora y se pasa al siguiente.
+     *  - NOMBRE DEL PACIENTE se reparte de derecha a izquierda: la última
+     *    palabra va a apellido2, la penúltima a Apellido1 y lo que quede a la
+     *    izquierda a name.
+     *  - EPS se vincula a la EPS de la tabla eps que le corresponde aunque esté
+     *    escrita distinto (EmparejadorEps), igual que el censo: la radicación
+     *    busca la EPS por su nombre exacto. Sin equivalente se guarda el texto
+     *    del archivo tal cual.
+     *  - TIPO DE DOCUMENTO va a tipo_Docu y NUMERO TELEFONICO a Telefono1.
+     *  - email = {documento}@sincorreo.com, password en blanco, rol paciente y
+     *    los demás campos vacíos para editarlos después.
+     */
+    public function importarUsuarios(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'filas' => ['required', 'array', 'max:'.self::LOTE_USUARIOS],
+            'filas.*.documento' => ['nullable', 'string', 'max:1000'],
+            'filas.*.nombre' => ['nullable', 'string', 'max:1000'],
+            'filas.*.eps' => ['nullable', 'string', 'max:1000'],
+            'filas.*.tipoDocumento' => ['nullable', 'string', 'max:1000'],
+            'filas.*.telefono' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $resumen = [
+            'creados' => 0,
+            'existentes' => 0,
+            'omitidos' => 0,
+            // EPS del archivo sin equivalente en la tabla eps.
+            'epsSinVincular' => 0,
+        ];
+
+        // Resultado de cada fila, en el mismo orden del lote: con él el
+        // navegador arma el resumen y la exportación a Excel.
+        $resultados = [];
+
+        // Filas válidas del lote, una por documento.
+        $pacientes = [];
+        foreach ($validated['filas'] as $i => $fila) {
+            $documento = trim((string) ($fila['documento'] ?? ''));
+            $nombre = $this->normalizarEspacios((string) ($fila['nombre'] ?? ''));
+
+            $motivo = match (true) {
+                $documento === '' => 'Sin número de documento',
+                mb_strlen($documento) > 20 => 'Documento de más de 20 caracteres',
+                $nombre === '' => 'Sin nombre del paciente',
+                default => null,
+            };
+
+            if ($motivo !== null) {
+                $resumen['omitidos']++;
+                $resultados[$i] = ['estado' => 'omitido', 'motivo' => $motivo];
+
+                continue;
+            }
+
+            if (isset($pacientes[$documento])) {
+                $resumen['existentes']++;
+                $resultados[$i] = ['estado' => 'existente', 'motivo' => 'Repetido en el archivo'];
+
+                continue;
+            }
+
+            $pacientes[$documento] = [
+                'indice' => $i,
+                'nombre' => $nombre,
+                'eps' => trim((string) ($fila['eps'] ?? '')),
+                'tipo' => $this->normalizarEspacios((string) ($fila['tipoDocumento'] ?? '')),
+                'telefono' => $this->normalizarEspacios((string) ($fila['telefono'] ?? '')),
+            ];
+        }
+
+        if ($pacientes !== []) {
+            $documentos = array_map('strval', array_keys($pacientes));
+            $correos = array_map(fn ($d) => mb_strtolower("{$d}@sincorreo.com"), $documentos);
+
+            // Usuarios que ya tienen el documento o el correo: el correo es
+            // único en users, así que también hay que mirarlo antes de crear.
+            $existentes = User::query()
+                ->whereIn(DB::raw('TRIM(Numero_D)'), $documentos)
+                ->orWhereIn(DB::raw('LOWER(email)'), $correos)
+                ->get(['id', 'name', 'Apellido1', 'apellido2', 'rol', 'Numero_D', 'email', 'Eps']);
+            $emparejador = new EmparejadorEps;
+            $porDocumento = $existentes->keyBy(fn (User $u) => trim((string) $u->Numero_D));
+            $porCorreo = $existentes->keyBy(fn (User $u) => mb_strtolower((string) $u->email));
+
+            // Un Super Admin no existe para quien no lo es: no se revela su nombre.
+            $viewerIsSuperAdmin = $request->user()?->isSuperAdmin() ?? false;
+            $registradoComo = fn (User $u) => ! $viewerIsSuperAdmin && $u->isSuperAdmin()
+                ? ['registrado' => 'Usuario del sistema', 'rol' => null]
+                : ['registrado' => trim("{$u->name} {$u->Apellido1} {$u->apellido2}"), 'rol' => $u->rol];
+
+            foreach ($pacientes as $documento => $p) {
+                $documento = (string) $documento;
+                $email = "{$documento}@sincorreo.com";
+
+                $existente = $porDocumento->get($documento);
+                $motivo = 'Documento ya registrado';
+                if (! $existente) {
+                    $existente = $porCorreo->get(mb_strtolower($email));
+                    $motivo = 'Correo ya registrado';
+                }
+
+                // El documento ya está en users: se ignora la fila y se pasa a
+                // la siguiente, sin tocar al usuario que ya existe.
+                if ($existente) {
+                    $resumen['existentes']++;
+                    $resultados[$p['indice']] = [
+                        'estado' => 'existente',
+                        'motivo' => $motivo,
+                        ...$registradoComo($existente),
+                    ];
+
+                    continue;
+                }
+
+                [$name, $apellido1, $apellido2] = $this->partirNombrePaciente($p['nombre']);
+                $epsTabla = $emparejador->buscar($p['eps']);
+
+                $usuario = User::create([
+                    'name' => mb_substr($name, 0, 255),
+                    'Apellido1' => $apellido1 !== null ? mb_substr($apellido1, 0, 50) : null,
+                    'apellido2' => $apellido2 !== null ? mb_substr($apellido2, 0, 50) : null,
+                    'tipo_Docu' => $p['tipo'] !== '' ? mb_substr($p['tipo'], 0, 120) : null,
+                    'Numero_D' => $documento,
+                    'Telefono1' => $p['telefono'] !== '' ? mb_substr($p['telefono'], 0, 50) : null,
+                    // La EPS de la tabla; sin equivalente, el texto del archivo.
+                    'Eps' => $epsTabla ?? ($p['eps'] !== '' ? mb_substr($p['eps'], 0, 120) : null),
+                    'rol' => 'paciente',
+                    'email' => $email,
+                    // En blanco: la contraseña se asigna al editar el usuario.
+                    'password' => null,
+                ]);
+
+                $resumen['creados']++;
+                $sinVincular = $epsTabla === null && $p['eps'] !== '';
+                if ($sinVincular) {
+                    $resumen['epsSinVincular']++;
+                }
+
+                $resultados[$p['indice']] = [
+                    'estado' => 'creado',
+                    'usuario' => $usuario->only([
+                        'id', 'name', 'Apellido1', 'apellido2', 'tipo_Docu',
+                        'Numero_D', 'Telefono1', 'Eps', 'email', 'rol',
+                    ]),
+                    // EPS tal como venía en el archivo y si quedó vinculada.
+                    'epsArchivo' => $p['eps'],
+                    'epsVinculada' => ! $sinVincular,
+                ];
+            }
+        }
+
+        ksort($resultados);
+
+        return response()->json([...$resumen, 'resultados' => array_values($resultados)]);
+    }
+
+    /**
+     * Reparte el NOMBRE DEL PACIENTE de derecha a izquierda: la última palabra
+     * es apellido2, la penúltima Apellido1 y lo que quede a la izquierda son
+     * los nombres.
+     *
+     * Con dos palabras ("PEREZ JUAN") no alcanza para los dos apellidos y name
+     * es obligatorio, así que la primera es el nombre y la segunda Apellido1;
+     * con una sola, va al nombre.
+     *
+     * @return array{0: string, 1: ?string, 2: ?string} [name, Apellido1, apellido2]
+     */
+    private function partirNombrePaciente(string $nombre): array
+    {
+        $palabras = explode(' ', $nombre);
+        $total = count($palabras);
+
+        return match (true) {
+            $total === 1 => [$palabras[0], null, null],
+            $total === 2 => [$palabras[0], $palabras[1], null],
+            default => [
+                implode(' ', array_slice($palabras, 0, $total - 2)),
+                $palabras[$total - 2],
+                $palabras[$total - 1],
+            ],
+        };
     }
 
     /**
