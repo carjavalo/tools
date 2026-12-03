@@ -898,3 +898,56 @@ test('desactivar la radicacion saca su programacion de Ver programados', functio
     // Pero la fila sigue en la base: nada se borró.
     $this->assertDatabaseHas('programacion_caso', ['id' => $deLaBaja->id]);
 });
+
+test('la grilla de programados trae OB TFX y Observaciones CCX de la radicación', function () {
+    // Al Excel de la grilla bajan las observaciones DEL CASO, aparte de las de
+    // la programación ('observaciones'): son dos cosas distintas y la auditoría
+    // las lee juntas.
+    $admin = User::factory()->create();
+    $programados = EstRadisecundario::create(['Nombre' => 'Programados', 'Estado' => true]);
+
+    $caso = RadicarCaso::create([
+        'Ndocumento' => '4801',
+        'estRad' => '1',
+        'ObservacionTFX' => 'Se confirmó con el paciente',
+        'ObservacionCCX' => 'Autorización al día',
+    ]);
+    ProgramacionCaso::create([
+        'codrad' => $caso->codrad,
+        'codestsecundario' => (string) $programados->id,
+        'observaciones_prg' => 'Llega en ayunas',
+    ]);
+
+    $fila = collect(
+        $this->actingAs($admin)
+            ->getJson('/tools/radicar-solicitud/programados')
+            ->assertOk()
+            ->json('rows')
+    )->firstWhere('codrad', $caso->codrad);
+
+    expect($fila['observaciones'])->toBe('Llega en ayunas')
+        ->and($fila['observacionTfx'])->toBe('Se confirmó con el paciente')
+        ->and($fila['observacionCcxCaso'])->toBe('Autorización al día');
+});
+
+test('una programación sin observaciones del caso las trae vacías', function () {
+    $admin = User::factory()->create();
+    $programados = EstRadisecundario::create(['Nombre' => 'Programados', 'Estado' => true]);
+
+    $caso = RadicarCaso::create(['Ndocumento' => '4802', 'estRad' => '1']);
+    ProgramacionCaso::create([
+        'codrad' => $caso->codrad,
+        'codestsecundario' => (string) $programados->id,
+    ]);
+
+    $fila = collect(
+        $this->actingAs($admin)
+            ->getJson('/tools/radicar-solicitud/programados')
+            ->assertOk()
+            ->json('rows')
+    )->firstWhere('codrad', $caso->codrad);
+
+    expect($fila)->toHaveKeys(['observacionTfx', 'observacionCcxCaso'])
+        ->and($fila['observacionTfx'])->toBeNull()
+        ->and($fila['observacionCcxCaso'])->toBeNull();
+});

@@ -1936,7 +1936,8 @@ class RadicarCasoController extends Controller
         $codrads = $programaciones->pluck('codrad')->filter()->unique();
 
         $casos = RadicarCaso::whereIn('codrad', $codrads)
-            ->get(['codrad', 'Ndocumento', 'Codesp', 'codMed', 'paquete', 'ambito'])
+            // OB TFX y Observaciones CCX se traen para el Excel de la grilla.
+            ->get(['codrad', 'Ndocumento', 'Codesp', 'codMed', 'paquete', 'ambito', 'ObservacionTFX', 'ObservacionCCX'])
             ->keyBy('codrad');
 
         $pacientes = User::whereIn('Numero_D', $casos->pluck('Ndocumento')->filter()->unique())
@@ -2008,6 +2009,11 @@ class RadicarCasoController extends Controller
                     ])->values()->all(),
                 'firmas' => $firmas[$prog->codrad] ?? $this->firmasVacias(),
                 'observaciones' => $prog->observaciones_prg ?? '',
+                // Observaciones de la RADICACIÓN, no las de la programación
+                // ('observaciones'): van solo al Excel de la grilla, que es
+                // donde se auditan junto a la cirugía programada.
+                'observacionTfx' => $caso?->ObservacionTFX,
+                'observacionCcxCaso' => $caso?->ObservacionCCX,
             ];
         })->values()->all();
 
@@ -2631,7 +2637,8 @@ class RadicarCasoController extends Controller
             ->orderByDesc('codrad')
             // Una más que el tope, solo para saber si hay más y avisarlo.
             ->limit(self::TOPE_CASOS_INFORME + 1)
-            ->get(['codrad', 'ambito', 'consec_hosp', 'Ndocumento', 'Codesp', 'codservicio', 'estRad', 'created_at']);
+            // OB TFX y Observaciones CCX se traen para el Excel de la grilla.
+            ->get(['codrad', 'ambito', 'consec_hosp', 'Ndocumento', 'Codesp', 'codservicio', 'estRad', 'created_at', 'ObservacionTFX', 'ObservacionCCX']);
 
         $truncado = $casos->count() > self::TOPE_CASOS_INFORME;
         $casos = $casos->take(self::TOPE_CASOS_INFORME);
@@ -2679,6 +2686,11 @@ class RadicarCasoController extends Controller
                 // catálogo: codservicio es un entero, así que devolverlo
                 // mandaría un número donde la vista espera texto.
                 'servicio' => $caso->codservicio ? ($servicios[$caso->codservicio] ?? '—') : '—',
+                // Observaciones acumuladas de la radicación. Acompañan a todos
+                // los tramos del caso porque son del caso, no del tramo, y la
+                // grilla las lleva solo al Excel: en pantalla no caben.
+                'observacionTfx' => $caso->ObservacionTFX,
+                'observacionCcxCaso' => $caso->ObservacionCCX,
             ];
 
             // Principio del primer tramo: cuando se radicó el caso. Las

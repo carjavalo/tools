@@ -181,6 +181,10 @@ interface ProgramadoRow {
     // Siempre vienen las tres llaves, firmadas o no.
     firmas: Record<TipoFirma, EstadoFirma>;
     observaciones: string;
+    // OB TFX y Observaciones CCX de la RADICACIÓN (las de la programación van
+    // en 'observaciones'). Solo se usan al exportar a Excel.
+    observacionTfx: string | null;
+    observacionCcxCaso: string | null;
 }
 
 /** Las firmas del consentimiento informado que se piden desde la grilla. */
@@ -324,6 +328,10 @@ interface SeguimientoRow {
     duracion: string;
     duracionMinutos: number | null;
     enCurso: boolean;
+    // OB TFX y Observaciones CCX acumuladas de la radicación: son del caso, así
+    // que se repiten en todos sus tramos. Solo se usan al exportar a Excel.
+    observacionTfx: string | null;
+    observacionCcxCaso: string | null;
 }
 
 /** Aviso de la búsqueda del Historial cuando el caso está desactivado. */
@@ -4233,6 +4241,9 @@ export default function RadicarSolicitud({
                 .map((c) => c.tercero)
                 .join(' / '),
             'Observaciones Prg': r.observaciones,
+            // Observaciones de la radicación, no las de la programación.
+            'OB TFX': r.observacionTfx ?? '',
+            'Observaciones CCX': r.observacionCcxCaso ?? '',
         }));
 
         const hoja = XLSX.utils.json_to_sheet(filas);
@@ -5353,6 +5364,10 @@ export default function RadicarSolicitud({
             // cosa que '3 d 4 h' no permite.
             'Minutos en el Estado': r.duracionMinutos ?? '',
             'Sigue en el Estado': r.enCurso ? 'Sí' : 'No',
+            // Observaciones de la radicación: en la grilla no caben, pero en el
+            // Excel sí, y es donde se auditan junto a los tiempos.
+            'OB TFX': r.observacionTfx ?? '',
+            'Observaciones CCX': r.observacionCcxCaso ?? '',
         }));
 
         const hoja = XLSX.utils.json_to_sheet(filas);

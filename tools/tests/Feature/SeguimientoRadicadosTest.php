@@ -652,3 +652,43 @@ test('un estado que no es ni entrega ni recepción no marca hito', function () {
     expect($cerradas)->toHaveCount(1)
         ->and($cerradas[0]['hito'])->toBe('—');
 });
+
+test('cada tramo lleva OB TFX y Observaciones CCX de la radicación, para el Excel', function () {
+    // El Excel de esta grilla se audita junto al de CONSULTAS: lleva las dos
+    // observaciones acumuladas del caso. Son del caso y no del tramo, así que
+    // se repiten en todos los tramos de la misma radicación.
+    $admin = User::factory()->create();
+    $recibido = EstRadicado::create(['Nombre' => 'Recibido', 'Estado' => true]);
+    $entregado = EstRadicado::create(['Nombre' => 'Entregado al servicio', 'Estado' => true]);
+    rolConSeguimiento('Gestor Observaciones');
+    $gestor = User::factory()->create(['rol' => 'Gestor Observaciones']);
+
+    $caso = casoRadicadoEn('9181', $recibido->id, '2026-03-01 08:00:00');
+    $caso->update([
+        'ObservacionTFX' => 'Paciente llamado dos veces',
+        'ObservacionCCX' => 'Contratación autorizó el paquete',
+    ]);
+    cambioDeEstado($caso, $gestor, 'Recibido', 'Entregado al servicio', '2026-03-02 09:00:00');
+
+    $filas = collect($this->actingAs($admin)->getJson(URL_SEGUIMIENTO)->assertOk()->json('rows'))
+        ->where('codrad', $caso->codrad);
+
+    expect($filas)->toHaveCount(2);
+    $filas->each(function ($fila) {
+        expect($fila['observacionTfx'])->toBe('Paciente llamado dos veces')
+            ->and($fila['observacionCcxCaso'])->toBe('Contratación autorizó el paquete');
+    });
+});
+
+test('una radicación sin observaciones las trae vacías y no rompe el Excel', function () {
+    $admin = User::factory()->create();
+    $recibido = EstRadicado::create(['Nombre' => 'Recibido', 'Estado' => true]);
+    $caso = casoRadicadoEn('9182', $recibido->id, '2026-03-01 08:00:00');
+
+    $fila = collect($this->actingAs($admin)->getJson(URL_SEGUIMIENTO)->assertOk()->json('rows'))
+        ->firstWhere('codrad', $caso->codrad);
+
+    expect($fila)->toHaveKeys(['observacionTfx', 'observacionCcxCaso'])
+        ->and($fila['observacionTfx'])->toBeNull()
+        ->and($fila['observacionCcxCaso'])->toBeNull();
+});
