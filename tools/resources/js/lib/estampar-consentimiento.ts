@@ -1,10 +1,15 @@
 import {
     PDFDocument,
     PDFFont,
-    PDFImage,
     PDFPage,
+    PDFRef,
     StandardFonts,
+    concatTransformationMatrix,
+    drawObject,
+    popGraphicsState,
+    pushGraphicsState,
     rgb,
+    setFillingRgbColor,
 } from 'pdf-lib';
 
 /**
@@ -124,9 +129,133 @@ function soloWinAnsi(texto: string): string {
         .join('');
 }
 
+/**
+ * El trazo de una firma, listo para pintarse en el PDF.
+ *
+ * NO va como PNG con transparencia (canal alfa / SMask): en pantalla se veía
+ * bien, pero los controladores de impresora del hospital (Ricoh PCL 6, entre
+ * otros) descartan las imágenes transparentes al imprimir y el consentimiento
+ * salía con el nombre y el documento pero sin la firma. Va como máscara de
+ * esténcil (/ImageMask): una imagen de 1 bit que dice dónde hay tinta y que
+ * se pinta con el color del trazo. Es lo más básico que sabe pintar un PDF —
+ * no hay transparencia que aplanar— y lo imprime cualquier impresora; además
+ * no tapa el formato que queda debajo, como lo haría una imagen con fondo
+ * blanco.
+ */
+interface Trazo {
+    ref: PDFRef;
+    width: number;
+    height: number;
+    color: [number, number, number];
+}
+
+/** Opacidad a partir de la cual un píxel del PNG cuenta como tinta. */
+const UMBRAL_TINTA = 110;
+
+/** Convierte el PNG de la firma en una máscara de esténcil dentro del PDF. */
+async function trazoDeFirma(
+    pdf: PDFDocument,
+    png: ArrayBuffer,
+): Promise<Trazo> {
+    let bitmap: ImageBitmap;
+    try {
+        bitmap = await createImageBitmap(
+            new Blob([png], { type: 'image/png' }),
+        );
+    } catch {
+        throw new ErrorEstampado(
+            'No se pudo leer la imagen de la firma. Pida que la firmen de nuevo.',
+        );
+    }
+
+    const { width, height } = bitmap;
+    const lienzo = document.createElement('canvas');
+    lienzo.width = width;
+    lienzo.height = height;
+    const ctx = lienzo.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+        bitmap.close();
+        throw new ErrorEstampado(
+            'El navegador no permitió preparar la imagen de la firma.',
+        );
+    }
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const px = ctx.getImageData(0, 0, width, height).data;
+
+    // Un bit por píxel, cada fila completa hasta el byte. Con /Decode [1 0]
+    // el 1 es donde se pinta.
+    const porFila = Math.ceil(width / 8);
+    const bits = new Uint8Array(porFila * height);
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let peso = 0;
+
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const i = (y * width + x) * 4;
+            const alfa = px[i + 3];
+            if (alfa >= UMBRAL_TINTA) {
+                bits[y * porFila + (x >> 3)] |= 0x80 >> (x & 7);
+            }
+            // El color del trazo es el promedio de la tinta, pesado por su
+            // opacidad: los bordes suavizados casi no cuentan.
+            if (alfa > 0) {
+                r += px[i] * alfa;
+                g += px[i + 1] * alfa;
+                b += px[i + 2] * alfa;
+                peso += alfa;
+            }
+        }
+    }
+
+    if (peso === 0) {
+        throw new ErrorEstampado(
+            'La imagen de la firma está vacía. Pida que la firmen de nuevo.',
+        );
+    }
+
+    const stream = pdf.context.flateStream(bits, {
+        Type: 'XObject',
+        Subtype: 'Image',
+        Width: width,
+        Height: height,
+        ImageMask: true,
+        BitsPerComponent: 1,
+        Decode: [1, 0],
+    });
+
+    return {
+        ref: pdf.context.register(stream),
+        width,
+        height,
+        color: [r / peso / 255, g / peso / 255, b / peso / 255],
+    };
+}
+
+/** Pinta el trazo en la página, en el rectángulo dado (puntos de pdf-lib). */
+function pintarTrazo(
+    pagina: PDFPage,
+    trazo: Trazo,
+    x: number,
+    y: number,
+    ancho: number,
+    alto: number,
+): void {
+    const nombre = pagina.node.newXObject('Firma', trazo.ref);
+    pagina.pushOperators(
+        pushGraphicsState(),
+        setFillingRgbColor(...trazo.color),
+        concatTransformationMatrix(ancho, 0, 0, alto, x, y),
+        drawObject(nombre),
+        popGraphicsState(),
+    );
+}
+
 /** Medidas con que se dibuja la firma, conservando la proporción del trazo. */
 function escalar(
-    png: PDFImage,
+    png: { width: number; height: number },
     anchoMaximo: number,
     altoMaximo: number,
 ): { ancho: number; alto: number } {
@@ -146,7 +275,7 @@ function escalar(
 function dibujarRecuadro(
     pagina: PDFPage,
     firma: FirmaParaEstampar,
-    png: PDFImage,
+    png: Trazo,
     fuente: PDFFont,
     negrita: PDFFont,
 ): void {
@@ -192,12 +321,14 @@ function dibujarRecuadro(
     // La firma va debajo de la línea "Firma:" y por encima de la leyenda del
     // pie, que queda a 99 puntos del borde superior del recuadro.
     const medidas = escalar(png, anchoCaja - 70, 33);
-    pagina.drawImage(png, {
-        x: x + 50,
-        y: y + altoCaja - 59 - medidas.alto,
-        width: medidas.ancho,
-        height: medidas.alto,
-    });
+    pintarTrazo(
+        pagina,
+        png,
+        x + 50,
+        y + altoCaja - 59 - medidas.alto,
+        medidas.ancho,
+        medidas.alto,
+    );
 
     pagina.drawText(soloWinAnsi(`Firmado digitalmente el ${firma.fecha}`), {
         x: x + 8,
@@ -212,7 +343,7 @@ function dibujarRecuadro(
 function dibujar(
     pagina: PDFPage,
     firma: FirmaParaEstampar,
-    png: PDFImage,
+    png: Trazo,
     fuente: PDFFont,
     negrita: PDFFont,
 ): void {
@@ -286,12 +417,7 @@ function dibujar(
 
     const medidas = escalar(png, ANCHO_FIRMA, altoFirma);
 
-    pagina.drawImage(png, {
-        x: xFirma,
-        y: abajo,
-        width: medidas.ancho,
-        height: medidas.alto,
-    });
+    pintarTrazo(pagina, png, xFirma, abajo, medidas.ancho, medidas.alto);
 
     // La leyenda va pegada a la firma, a su derecha. Señalado a mano, el punto
     // es la línea sobre la que se firma y la leyenda se apoya en ella como lo
@@ -346,14 +472,7 @@ export async function estamparConsentimientos(
             );
         }
 
-        let png: PDFImage;
-        try {
-            png = await pdf.embedPng(firma.imagen);
-        } catch {
-            throw new ErrorEstampado(
-                'No se pudo leer la imagen de la firma. Pida que la firmen de nuevo.',
-            );
-        }
+        const png = await trazoDeFirma(pdf, firma.imagen);
 
         dibujar(paginas[indice], firma, png, fuente, negrita);
     }
