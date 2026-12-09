@@ -105,6 +105,114 @@ class Almacenamiento
         return $destino;
     }
 
+    /**
+     * Tamaño mínimo que S3 exige a cada parte de una carga multiparte, salvo
+     * a la última.
+     */
+    private const PARTE_MINIMA_S3 = 5 * 1024 * 1024;
+
+    /**
+     * Crea $destino con el contenido de $origen seguido de $agregado, sin
+     * tocar $origen.
+     *
+     * Existe para las firmas de los consentimientos: el navegador manda solo
+     * la actualización incremental del PDF (unos KB) y el paquete firmado es
+     * el original con eso pegado al final. En S3 el original no viaja: se
+     * arma una carga multiparte cuya primera parte es una COPIA HECHA EN S3
+     * del original y la segunda los bytes nuevos. Bajar y volver a subir los
+     * ~11 MB de un paquete escaneado era lo que hacía lento el guardado.
+     *
+     * Si el original es pequeño para ser parte de una carga multiparte, o S3
+     * rechaza la composición (permisos del bucket, por ejemplo), se hace a la
+     * manera de siempre: se lee el original y se sube todo junto.
+     */
+    public static function copiarConAgregado(string $origen, string $agregado, string $destino): string
+    {
+        $destino = ltrim($destino, '/');
+        $disco = self::disco();
+
+        if (self::esNube() && $disco->size($origen) >= self::PARTE_MINIMA_S3) {
+            try {
+                self::componerEnS3($origen, $agregado, $destino);
+
+                return $destino;
+            } catch (\Throwable $e) {
+                Log::warning('No se pudo componer el archivo dentro de S3; se sube completo', [
+                    'origen' => $origen,
+                    'destino' => $destino,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
+        $contenido = $disco->get($origen);
+        if ($contenido === null) {
+            throw new \RuntimeException("No se pudo leer el archivo de origen: {$origen}");
+        }
+
+        $disco->put($destino, $contenido.$agregado);
+
+        return $destino;
+    }
+
+    /**
+     * Carga multiparte de dos partes: la copia del original hecha por S3 y
+     * los bytes agregados. Si algo falla se aborta, para no dejar partes
+     * huérfanas cobrando almacenamiento en el bucket.
+     */
+    private static function componerEnS3(string $origen, string $agregado, string $destino): void
+    {
+        /** @var \Illuminate\Filesystem\AwsS3V3Adapter $disco */
+        $disco = self::disco();
+        $cliente = $disco->getClient();
+        $bucket = (string) config('filesystems.disks.'.self::nombreDisco().'.bucket');
+
+        // path() pone el prefijo del proyecto (AWS_ROOT), igual que put().
+        $clave = $disco->path($destino);
+        $fuente = $bucket.'/'.implode('/', array_map('rawurlencode', explode('/', $disco->path($origen))));
+
+        $carga = $cliente->createMultipartUpload([
+            'Bucket' => $bucket,
+            'Key' => $clave,
+            'ContentType' => 'application/pdf',
+        ]);
+        $id = $carga['UploadId'];
+
+        try {
+            $copia = $cliente->uploadPartCopy([
+                'Bucket' => $bucket,
+                'Key' => $clave,
+                'UploadId' => $id,
+                'PartNumber' => 1,
+                'CopySource' => $fuente,
+            ]);
+            $parte = $cliente->uploadPart([
+                'Bucket' => $bucket,
+                'Key' => $clave,
+                'UploadId' => $id,
+                'PartNumber' => 2,
+                'Body' => $agregado,
+            ]);
+            $cliente->completeMultipartUpload([
+                'Bucket' => $bucket,
+                'Key' => $clave,
+                'UploadId' => $id,
+                'MultipartUpload' => ['Parts' => [
+                    ['PartNumber' => 1, 'ETag' => $copia['CopyPartResult']['ETag']],
+                    ['PartNumber' => 2, 'ETag' => $parte['ETag']],
+                ]],
+            ]);
+        } catch (\Throwable $e) {
+            try {
+                $cliente->abortMultipartUpload(['Bucket' => $bucket, 'Key' => $clave, 'UploadId' => $id]);
+            } catch (\Throwable) {
+                // Lo que importa es el error original.
+            }
+
+            throw $e;
+        }
+    }
+
     public static function existe(?string $ruta): bool
     {
         return $ruta !== null && $ruta !== '' && self::disco()->exists($ruta);

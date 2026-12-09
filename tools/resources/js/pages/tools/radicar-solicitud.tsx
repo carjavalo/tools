@@ -3840,9 +3840,9 @@ export default function RadicarSolicitud({
                 '@/lib/estampar-consentimiento'
             );
 
-            let pdf: Uint8Array;
+            let estampado: { incremental: boolean; bytes: Uint8Array };
             try {
-                pdf = await estamparConsentimientos(bytesBase, firmas);
+                estampado = await estamparConsentimientos(bytesBase, firmas);
             } catch (e) {
                 setFirmaError(
                     e instanceof ErrorEstampado
@@ -3853,31 +3853,60 @@ export default function RadicarSolicitud({
             }
 
             setFirmaEstampando('Guardando el paquete firmado…');
-            const cuerpo = new FormData();
-            // El cast es solo de tipos (TS 5.7+ no acepta el Uint8Array de
-            // pdf-lib como BlobPart); evita copiar bytes de más.
-            cuerpo.append(
-                'paquete',
-                new File([pdf as BlobPart], 'paquete.pdf', {
-                    type: 'application/pdf',
-                }),
-            );
-            cuerpo.append('paquete_base', datos.paqueteActual);
-            datos.firmas.forEach((f: { id: number }) =>
-                cuerpo.append('firmas[]', String(f.id)),
-            );
 
-            const guardado = await fetch(
-                `/tools/radicar-solicitud/firma/${r.id}`,
-                {
+            // Lo normal es mandar solo el incremento (unos KB): el servidor lo
+            // pega al original sin que este vuelva a viajar. Si esa vía falla
+            // del lado del servidor, se manda el PDF completo, que es el
+            // original con el incremento pegado.
+            const enviar = (incremental: boolean) => {
+                const cuerpo = new FormData();
+                // El cast es solo de tipos (TS 5.7+ no acepta el Uint8Array
+                // de pdf-lib como BlobPart); evita copiar bytes de más.
+                if (incremental) {
+                    cuerpo.append(
+                        'incremento',
+                        new File(
+                            [estampado.bytes as BlobPart],
+                            'incremento.bin',
+                            { type: 'application/octet-stream' },
+                        ),
+                    );
+                    cuerpo.append('paquete_original', datos.paqueteOriginal);
+                    cuerpo.append('base_bytes', String(bytesBase.byteLength));
+                } else {
+                    const partes: BlobPart[] = estampado.incremental
+                        ? [bytesBase, estampado.bytes as BlobPart]
+                        : [estampado.bytes as BlobPart];
+                    cuerpo.append(
+                        'paquete',
+                        new File(partes, 'paquete.pdf', {
+                            type: 'application/pdf',
+                        }),
+                    );
+                }
+                cuerpo.append('paquete_base', datos.paqueteActual);
+                datos.firmas.forEach((f: { id: number }) =>
+                    cuerpo.append('firmas[]', String(f.id)),
+                );
+
+                return fetch(`/tools/radicar-solicitud/firma/${r.id}`, {
                     method: 'POST',
                     headers: {
                         Accept: 'application/json',
                         'X-XSRF-TOKEN': getXsrfToken(),
                     },
                     body: cuerpo,
-                },
-            );
+                });
+            };
+
+            const porIncremento =
+                estampado.incremental && Boolean(datos.paqueteOriginal);
+            let guardado = await enviar(porIncremento);
+            // Un 409 (el paquete cambió) o un 422 de validación valen igual
+            // para el PDF completo; solo un fallo del servidor merece reintento.
+            if (porIncremento && guardado.status >= 500) {
+                guardado = await enviar(false);
+            }
 
             if (!guardado.ok) {
                 setFirmaError(await mensajeDeError(guardado));

@@ -10,7 +10,7 @@ import {
     pushGraphicsState,
     rgb,
     setFillingRgbColor,
-} from 'pdf-lib';
+} from '@cantoo/pdf-lib';
 
 /**
  * Escribe las firmas del consentimiento informado dentro del paquete PDF de
@@ -438,16 +438,96 @@ export class ErrorEstampado extends Error {}
 /**
  * Devuelve el paquete con todas las firmas puestas.
  *
+ * Lo normal es devolver solo una ACTUALIZACIÓN INCREMENTAL: los pocos KB que
+ * se agregan al final del original —las firmas y las páginas que las
+ * llevan— sin tocar un byte de lo que ya estaba. El paquete pesa del orden de
+ * 11 MB y casi todo son las hojas escaneadas; subirlo entero en cada firma
+ * (del navegador al servidor y del servidor a S3) era lo que hacía eterno el
+ * "Guardando el paquete firmado…". Con el incremento, el servidor arma el
+ * archivo en S3 copiando allá mismo el original y pegándole estos bytes.
+ *
+ * Si el incremento no se puede producir o no pasa la verificación, se vuelve
+ * a lo de siempre: el PDF completo reescrito.
+ *
  * @param base    Bytes del paquete ORIGINAL, sin ninguna firma encima.
  * @param firmas  Todas las firmas vigentes, cada una con su ubicación.
  */
 export async function estamparConsentimientos(
     base: ArrayBuffer,
     firmas: FirmaParaEstampar[],
+): Promise<PaqueteFirmado> {
+    try {
+        const incremento = await estampar(base, firmas, true);
+        if (await incrementoValido(base, incremento)) {
+            return { incremental: true, bytes: incremento };
+        }
+    } catch (e) {
+        // Un problema de los datos (página que no existe, firma ilegible)
+        // sale igual por los dos caminos: no tiene caso repetirlo.
+        if (e instanceof ErrorEstampado) throw e;
+    }
+
+    return { incremental: false, bytes: await estampar(base, firmas, false) };
+}
+
+/** Lo que devuelve el estampado. */
+export interface PaqueteFirmado {
+    /**
+     * true: `bytes` es solo la actualización incremental, que va pegada al
+     * final del paquete base. false: `bytes` es el PDF completo.
+     */
+    incremental: boolean;
+    bytes: Uint8Array;
+}
+
+/**
+ * Comprueba que el original con el incremento pegado abre y conserva todas
+ * sus páginas. Es la garantía de que el archivo que arme el servidor será un
+ * PDF sano antes de dar por buena la vía rápida.
+ */
+async function incrementoValido(
+    base: ArrayBuffer,
+    incremento: Uint8Array,
+): Promise<boolean> {
+    try {
+        const original = new Uint8Array(base);
+        const unido = new Uint8Array(original.length + incremento.length);
+        unido.set(original);
+        unido.set(incremento, original.length);
+
+        const [antes, despues] = await Promise.all([
+            PDFDocument.load(original, {
+                ignoreEncryption: true,
+                updateMetadata: false,
+            }),
+            PDFDocument.load(unido, {
+                ignoreEncryption: true,
+                updateMetadata: false,
+                throwOnInvalidObject: true,
+            }),
+        ]);
+
+        return (
+            despues.getPageCount() === antes.getPageCount() &&
+            despues.getPageCount() > 0
+        );
+    } catch {
+        return false;
+    }
+}
+
+async function estampar(
+    base: ArrayBuffer,
+    firmas: FirmaParaEstampar[],
+    incremental: boolean,
 ): Promise<Uint8Array> {
     let pdf: PDFDocument;
     try {
-        pdf = await PDFDocument.load(base, { ignoreEncryption: true });
+        pdf = await PDFDocument.load(base, {
+            ignoreEncryption: true,
+            forIncrementalUpdate: incremental,
+            updateMetadata: false,
+        });
     } catch {
         throw new ErrorEstampado(
             'No se pudo abrir el PDF del paquete: puede estar dañado.',
@@ -477,5 +557,10 @@ export async function estamparConsentimientos(
         dibujar(paginas[indice], firma, png, fuente, negrita);
     }
 
-    return pdf.save();
+    if (!incremental) return pdf.save();
+
+    const snapshot = pdf.context.snapshot;
+    if (!snapshot) throw new Error('El PDF no quedó listo para un incremento.');
+
+    return pdf.saveIncremental(snapshot);
 }

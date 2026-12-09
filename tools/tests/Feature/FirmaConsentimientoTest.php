@@ -433,6 +433,72 @@ test('las tres firmas entran al paquete de una sola vez', function () {
         ->toBe(3);
 });
 
+test('con solo el incremento, el paquete firmado es el original con esos bytes al final', function () {
+    $admin = User::factory()->create();
+    [$caso, $prog] = casoProgramadoConPaquete();
+    $original = (string) $caso->paquete;
+    $bytesOriginal = Almacenamiento::contenido($original);
+
+    firmarDesdeElCelular($prog, 'anestesia', 'Juan Takeshi Salazar', '1113642429', $admin);
+    $firma = FirmaConsentimiento::where('codrad', $caso->codrad)->sole();
+
+    $datos = $this->actingAs($admin)->getJson("/tools/radicar-solicitud/firma/{$prog->id}")->json();
+    expect($datos['paqueteOriginal'])->toBe(basename($original));
+
+    // Lo que produce el navegador: objetos nuevos, xref y trailer propios.
+    $incremento = "\n99 0 obj\n<< >>\nendobj\nxref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 100 >>\nstartxref\n".strlen($bytesOriginal)."\n%%EOF\n";
+
+    $this->actingAs($admin)
+        ->post("/tools/radicar-solicitud/firma/{$prog->id}", [
+            'incremento' => UploadedFile::fake()->createWithContent('incremento.bin', $incremento),
+            'paquete_original' => $datos['paqueteOriginal'],
+            'base_bytes' => strlen($bytesOriginal),
+            'paquete_base' => $datos['paqueteActual'],
+            'firmas' => [$firma->id],
+        ])
+        ->assertOk()
+        ->assertJson(['ok' => true]);
+
+    $caso->refresh();
+
+    expect($caso->paquete)->not->toBe($original)
+        ->and(Almacenamiento::contenido($caso->paquete))->toBe($bytesOriginal.$incremento)
+        // El original no se toca: de él parten las firmas siguientes.
+        ->and(Almacenamiento::contenido($original))->toBe($bytesOriginal)
+        ->and($firma->fresh()->estampada_at)->not->toBeNull();
+});
+
+test('un incremento calculado sobre otro archivo no se pega', function () {
+    $admin = User::factory()->create();
+    [$caso, $prog] = casoProgramadoConPaquete();
+    $original = (string) $caso->paquete;
+    $tamano = strlen((string) Almacenamiento::contenido($original));
+
+    firmarDesdeElCelular($prog, 'anestesia', 'Juan Takeshi Salazar', '1113642429', $admin);
+    $firma = FirmaConsentimiento::where('codrad', $caso->codrad)->sole();
+
+    $incremento = "\nxref\n0 1\n0000000000 65535 f \ntrailer\n<< >>\nstartxref\n1\n%%EOF\n";
+    $enviar = fn (array $cambios) => $this->actingAs($admin)
+        ->postJson("/tools/radicar-solicitud/firma/{$prog->id}", array_merge([
+            'incremento' => UploadedFile::fake()->createWithContent('incremento.bin', $incremento),
+            'paquete_original' => basename($original),
+            'base_bytes' => $tamano,
+            'paquete_base' => basename($original),
+            'firmas' => [$firma->id],
+        ], $cambios));
+
+    // Sus posiciones apuntan dentro de ese archivo exacto: otro nombre u otro
+    // tamaño darían un PDF roto.
+    $enviar(['paquete_original' => 'otro.pdf'])->assertStatus(409);
+    $enviar(['base_bytes' => $tamano + 1])->assertStatus(409);
+    // Y tiene que ser una actualización de PDF.
+    $enviar(['incremento' => UploadedFile::fake()->createWithContent('x.bin', 'cualquier cosa')])
+        ->assertStatus(422);
+
+    expect($caso->fresh()->paquete)->toBe($original)
+        ->and($firma->fresh()->estampada_at)->toBeNull();
+});
+
 test('si otro usuario cambió el paquete mientras tanto, no se pisa', function () {
     $admin = User::factory()->create();
     [$caso, $prog] = casoProgramadoConPaquete();

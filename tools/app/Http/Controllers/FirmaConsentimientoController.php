@@ -359,6 +359,9 @@ class FirmaConsentimientoController extends Controller
             // enlace "Ver PDF" de la grilla: en S3 el bucket es privado.
             'base' => route('tools.radicar-solicitud.paquete-firma', [$programacion->id]),
             'paqueteActual' => basename((string) $caso->paquete),
+            // El archivo del que parte 'base'. Vuelve al guardar un incremento:
+            // esos bytes solo sirven pegados a este archivo exacto.
+            'paqueteOriginal' => basename($base),
             'esOriginal' => $base !== $caso->paquete,
             'pendientes' => $firmas->whereNull('estampada_at')->count(),
             'firmas' => $firmas->map(fn (FirmaConsentimiento $f) => [
@@ -399,6 +402,13 @@ class FirmaConsentimientoController extends Controller
      * Recibe el paquete que el navegador acaba de rehacer con las firmas y lo
      * deja como paquete de la radicación.
      *
+     * Llega de una de dos formas:
+     *  - 'incremento': solo la actualización incremental del PDF (unos KB),
+     *    que se pega al final del paquete original. Es lo normal y lo rápido:
+     *    el original no vuelve a viajar, ni del navegador ni hacia S3.
+     *  - 'paquete': el PDF completo, cuando el navegador no pudo producir el
+     *    incremento.
+     *
      * Si mientras tanto otro usuario cambió el paquete se rechaza con 409, por
      * la misma razón que al anexar documentos: guardar esto borraría lo que el
      * otro subió.
@@ -406,7 +416,12 @@ class FirmaConsentimientoController extends Controller
     public function recibirEstampado(Request $request, ProgramacionCaso $programacion): JsonResponse
     {
         $request->validate([
-            'paquete' => ['required', 'file', 'mimes:pdf', 'max:'.(RadicarCasoController::PAQUETE_MAX_MB * 1024)],
+            'paquete' => ['required_without:incremento', 'file', 'mimes:pdf', 'max:'.(RadicarCasoController::PAQUETE_MAX_MB * 1024)],
+            // Las firmas y los cambios de sus páginas: unos KB. El tope solo
+            // está para que esta vía no sirva para subir cualquier cosa.
+            'incremento' => ['required_without:paquete', 'file', 'max:5120'],
+            'paquete_original' => ['required_with:incremento', 'string', 'max:255'],
+            'base_bytes' => ['required_with:incremento', 'integer', 'min:1'],
             'paquete_base' => ['required', 'string', 'max:255'],
             // Como mucho una por tipo: el navegador rehace el paquete con
             // todas las firmas vigentes del caso, y de cada tipo solo vale
@@ -438,10 +453,34 @@ class FirmaConsentimientoController extends Controller
         }
 
         $anterior = $caso->paquete;
-        $destino = Almacenamiento::subirContenido(
-            (string) file_get_contents($request->file('paquete')->getRealPath()),
-            'paquetes/'.Almacenamiento::nombreDocumento($caso->codrad, $caso->Ndocumento).'.pdf',
-        );
+        $nombreNuevo = 'paquetes/'.Almacenamiento::nombreDocumento($caso->codrad, $caso->Ndocumento).'.pdf';
+
+        if ($request->hasFile('incremento')) {
+            $original = $this->paqueteOriginal($caso->codrad, (string) $caso->paquete);
+            $incremento = (string) file_get_contents($request->file('incremento')->getRealPath());
+
+            // Los bytes del incremento apuntan a posiciones dentro del original:
+            // pegados a cualquier otro archivo, o a uno de otro tamaño, el PDF
+            // saldría roto. Por eso se exige que sea exactamente el mismo.
+            if (basename($original) !== (string) $request->input('paquete_original')
+                || Almacenamiento::disco()->size($original) !== (int) $request->input('base_bytes')) {
+                return response()->json([
+                    'message' => 'El paquete del caso cambió mientras se preparaban las firmas (otro usuario lo modificó). Vuelva a intentarlo.',
+                ], 409);
+            }
+
+            // Una actualización incremental termina en su propio trailer.
+            if (! str_contains(substr($incremento, -1024), '%%EOF') || ! str_contains($incremento, 'startxref')) {
+                return response()->json(['message' => 'Lo que llegó no es una actualización de PDF válida.'], 422);
+            }
+
+            $destino = Almacenamiento::copiarConAgregado($original, $incremento, $nombreNuevo);
+        } else {
+            $destino = Almacenamiento::subirContenido(
+                (string) file_get_contents($request->file('paquete')->getRealPath()),
+                $nombreNuevo,
+            );
+        }
 
         try {
             DB::transaction(function () use ($caso, $firmas, $destino, $anterior) {
