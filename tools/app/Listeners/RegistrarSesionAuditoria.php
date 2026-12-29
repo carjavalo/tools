@@ -3,6 +3,7 @@
 namespace App\Listeners;
 
 use App\Models\User;
+use App\Support\EquipoCliente;
 use App\Support\RegistroAuditoria;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Lockout;
@@ -24,6 +25,8 @@ class RegistrarSesionAuditoria
         if (! $user instanceof User) {
             return;
         }
+
+        EquipoCliente::renovarCookie(request());
 
         RegistroAuditoria::registrar(
             'sesion_inicio',

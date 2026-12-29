@@ -2,12 +2,15 @@
 
 use App\Models\Auditoria;
 use App\Models\EstRadicado;
+use App\Models\Equipo;
 use App\Models\Especialidad;
 use App\Models\Permiso;
 use App\Models\RadicarCaso;
 use App\Models\Role;
 use App\Models\User;
+use App\Support\EquipoCliente;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 function usuarioAuditable(string $rol = 'Operador'): User
@@ -216,4 +219,92 @@ test('un fallo al auditar no tumba la operacion del usuario', function () {
     } finally {
         DB::statement('ALTER TABLE auditoria_tmp RENAME TO auditoria');
     }
+});
+
+test('el seguimiento guarda la IP local y el nombre del equipo', function () {
+    $user = usuarioAuditable();
+    Cache::put('equipo-cliente:192.168.2.101', 'ECOM04465', 60);
+
+    $this->actingAs($user)
+        ->withServerVariables(['REMOTE_ADDR' => '192.168.2.101'])
+        ->post('/logout');
+
+    $registro = Auditoria::where('evento', 'sesion_fin')->firstOrFail();
+    expect($registro->ip)->toBe('192.168.2.101')
+        ->and($registro->equipo)->toBe('ECOM04465');
+
+    $props = $this->actingAs($user)
+        ->get('/tools/herramientas-seguimiento?search=ECOM04465')
+        ->assertOk()
+        ->viewData('page')['props'];
+
+    expect($props['registros']['total'])->toBe(1)
+        ->and($props['registros']['data'][0]['equipo'])->toBe('ECOM04465');
+});
+
+test('desde el propio servidor el nombre se completa al terminar la peticion', function () {
+    $user = usuarioAuditable();
+
+    $this->actingAs($user)->post('/logout');
+
+    $registro = Auditoria::where('evento', 'sesion_fin')->firstOrFail();
+    expect($registro->equipo)->toBe(EquipoCliente::nombreCorto(gethostname()));
+});
+
+test('una IP publica no se consulta ni inventa un nombre de equipo', function () {
+    expect(EquipoCliente::nombreConocido('8.8.8.8'))->toBe('')
+        ->and(EquipoCliente::nombreConocido('192.168.2.101'))->toBeNull()
+        ->and(EquipoCliente::nombreCorto('ecom04151.huv.gov.co'))->toBe('ECOM04151');
+});
+
+test('entrando por el dominio se guarda el equipo y la IP local que informo el script', function () {
+    $user = usuarioAuditable();
+    $token = str_repeat('ab', 32);
+
+    $this->postJson('/api/equipo', ['token' => $token, 'nombre' => 'ecom04465', 'ip' => '192.168.2.101'])->assertOk();
+    // Al otro día el equipo tiene otra IP: se actualiza, no se duplica.
+    $this->postJson('/api/equipo', ['token' => $token, 'nombre' => 'ecom04465', 'ip' => '192.168.2.150'])->assertOk();
+    expect(Equipo::count())->toBe(1)
+        ->and(Equipo::first()->token_hash)->not->toBe($token);
+
+    $this->get('/equipo/'.$token)
+        ->assertOk()
+        ->assertSee('ECOM04465')
+        ->assertCookie(EquipoCliente::COOKIE, $token);
+
+    $this->actingAs($user)
+        ->withCookie(EquipoCliente::COOKIE, $token)
+        ->withServerVariables(['REMOTE_ADDR' => '186.1.2.3'])
+        ->post('/logout');
+
+    $registro = Auditoria::where('evento', 'sesion_fin')->firstOrFail();
+    expect($registro->equipo)->toBe('ECOM04465')
+        ->and($registro->ip_local)->toBe('192.168.2.150')
+        ->and($registro->ip)->toBe('186.1.2.3');
+
+    $fila = $this->actingAs($user)
+        ->get('/tools/herramientas-seguimiento?search=192.168.2.150')
+        ->viewData('page')['props']['registros']['data'][0];
+    expect($fila['ip'])->toBe('192.168.2.150')
+        ->and($fila['ipPublica'])->toBeFalse()
+        ->and($fila['ipConexion'])->toBe('186.1.2.3');
+});
+
+test('el registro de equipos rechaza datos invalidos y tokens desconocidos', function () {
+    $token = str_repeat('ab', 32);
+
+    $this->postJson('/api/equipo', ['token' => 'corto', 'nombre' => 'PC 1<b>', 'ip' => '8.8.8.8'])
+        ->assertJsonValidationErrors(['token', 'nombre', 'ip']);
+    $this->get('/equipo/'.$token)->assertNotFound();
+    expect(Equipo::count())->toBe(0);
+});
+
+test('una cookie de equipo desconocida no impide guardar el seguimiento', function () {
+    $this->actingAs(usuarioAuditable())
+        ->withCookie(EquipoCliente::COOKIE, 'no-existe')
+        ->withServerVariables(['REMOTE_ADDR' => '186.1.2.3'])
+        ->post('/logout');
+
+    $registro = Auditoria::where('evento', 'sesion_fin')->firstOrFail();
+    expect($registro->equipo)->toBeNull()->and($registro->ip_local)->toBeNull();
 });

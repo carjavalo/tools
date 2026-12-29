@@ -6,6 +6,7 @@ use App\Models\Auditoria;
 use App\Models\Role;
 use App\Models\User;
 use App\Support\DescriptorAuditoria;
+use App\Support\EquipoCliente;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -60,11 +61,14 @@ class AuditoriaController extends Controller
 
         $query
             ->when($search !== '', function ($q) use ($search) {
-                // Nombre, cuenta o el detalle de lo que hizo.
+                // Nombre, cuenta, equipo, IP o el detalle de lo que hizo.
                 $q->where(function ($sub) use ($search) {
                     $sub->where('usuario', 'like', "%{$search}%")
                         ->orWhere('cuenta', 'like', "%{$search}%")
                         ->orWhere('descripcion', 'like', "%{$search}%")
+                        ->orWhere('equipo', 'like', "%{$search}%")
+                        ->orWhere('ip', 'like', "%{$search}%")
+                        ->orWhere('ip_local', 'like', "%{$search}%")
                         ->orWhere('registro_id', 'like', "%{$search}%");
                 });
             })
@@ -86,7 +90,11 @@ class AuditoriaController extends Controller
                 'rol' => $a->rol ?? '—',
                 'fecha' => optional($a->created_at)->format('Y-m-d'),
                 'hora' => optional($a->created_at)->format('H:i:s'),
-                'ip' => $a->ip ?? '—',
+                // La IP local si se conoce; si no, la que vio el servidor.
+                'ip' => $a->ip_local ?? $a->ip ?? '—',
+                'ipPublica' => $a->ip_local === null && $a->ip !== null && ! EquipoCliente::esDeRedLocal($a->ip),
+                'ipConexion' => $a->ip ?? '—',
+                'equipo' => $a->equipo ?? '—',
                 'evento' => self::EVENTOS[$a->evento] ?? $a->evento,
                 'eventoClave' => $a->evento,
                 'modulo' => $a->modulo ?? '—',

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\EquipoController;
 use App\Http\Controllers\EvarisdropFileTransferController;
 use App\Http\Controllers\EvarisdropRoomController;
 use App\Http\Controllers\ToolPopularityController;
@@ -45,6 +46,12 @@ Route::prefix('tools')->name('api.tools.')->group(function () {
     Route::get('popular', [ToolPopularityController::class, 'getPopularTools'])->name('popular');
     Route::get('{toolId}/stats', [ToolPopularityController::class, 'getToolStats'])->name('stats');
 });
+
+// Nombre e IP local que informa cada equipo (carpeta equipo_seguimiento). El
+// tope es amplio porque todo el hospital sale a internet con la misma IP.
+Route::post('equipo', [EquipoController::class, 'informar'])
+    ->middleware('throttle:300,1')
+    ->name('api.equipo.informar');
 
 // API Health Check
 Route::get('health', function () {

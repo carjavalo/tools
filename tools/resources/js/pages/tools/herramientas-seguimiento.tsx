@@ -41,6 +41,9 @@ interface RegistroAuditoria {
     fecha: string | null;
     hora: string | null;
     ip: string;
+    ipPublica: boolean;
+    ipConexion: string;
+    equipo: string;
     evento: string;
     eventoClave: string;
     modulo: string;
@@ -236,7 +239,7 @@ export default function HerramientasSeguimiento({
                                 <Input
                                     value={search}
                                     onChange={(e) => setSearch(e.target.value)}
-                                    placeholder="Nombre, cuenta o descripción…"
+                                    placeholder="Nombre, cuenta, equipo, IP…"
                                     className="pr-9"
                                 />
                                 <Search className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -383,6 +386,9 @@ export default function HerramientasSeguimiento({
                                         Descripción
                                     </th>
                                     <th className="px-3 py-2 font-medium">
+                                        Equipo
+                                    </th>
+                                    <th className="px-3 py-2 font-medium">
                                         IP
                                     </th>
                                     <th className="px-3 py-2 font-medium">
@@ -422,8 +428,12 @@ export default function HerramientasSeguimiento({
                                         <td className="max-w-md px-3 py-2">
                                             {r.descripcion}
                                         </td>
+                                        <td className="px-3 py-2 font-medium whitespace-nowrap text-foreground">
+                                            {r.equipo}
+                                        </td>
                                         <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">
                                             {r.ip}
+                                            {r.ipPublica && ' (pública)'}
                                         </td>
                                         <td className="px-3 py-2">
                                             {r.cambios ? (
@@ -449,7 +459,7 @@ export default function HerramientasSeguimiento({
                                 {registros.data.length === 0 && (
                                     <tr>
                                         <td
-                                            colSpan={10}
+                                            colSpan={11}
                                             className="px-3 py-10 text-center text-muted-foreground"
                                         >
                                             No hay actividad registrada con
@@ -563,10 +573,27 @@ export default function HerramientasSeguimiento({
                                 </div>
                                 <div>
                                     <dt className="text-xs text-muted-foreground uppercase">
+                                        Equipo
+                                    </dt>
+                                    <dd>{detalle.equipo}</dd>
+                                </div>
+                                <div>
+                                    <dt className="text-xs text-muted-foreground uppercase">
                                         IP
                                     </dt>
-                                    <dd>{detalle.ip}</dd>
+                                    <dd>
+                                        {detalle.ip}
+                                        {detalle.ipPublica && ' (pública)'}
+                                    </dd>
                                 </div>
+                                {detalle.ipConexion !== detalle.ip && (
+                                    <div>
+                                        <dt className="text-xs text-muted-foreground uppercase">
+                                            IP pública
+                                        </dt>
+                                        <dd>{detalle.ipConexion}</dd>
+                                    </div>
+                                )}
                                 <div>
                                     <dt className="text-xs text-muted-foreground uppercase">
                                         Registro

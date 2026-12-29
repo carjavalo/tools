@@ -7,6 +7,12 @@ Route::get('/', function () {
     return Inertia::render('evaristools');
 })->name('home');
 
+// Asocia el navegador al equipo que se identificó con el script de seguimiento.
+Route::get('equipo/{token}', [App\Http\Controllers\EquipoController::class, 'vincular'])
+    ->where('token', '[a-f0-9]{64}')
+    ->middleware('throttle:300,1')
+    ->name('equipo.vincular');
+
 // Tools Routes
 Route::prefix('tools')->name('tools.')->group(function () {
     Route::get('qr-generator', function () {

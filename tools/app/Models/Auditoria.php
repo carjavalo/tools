@@ -31,6 +31,8 @@ class Auditoria extends Model
         'registro_id',
         'cambios',
         'ip',
+        'ip_local',
+        'equipo',
         'navegador',
     ];
 

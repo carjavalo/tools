@@ -55,8 +55,13 @@ class RegistroAuditoria
             }
 
             $peticion = request();
+            $ip = EquipoCliente::ip($peticion);
+            $registrado = EquipoCliente::registrado($peticion);
+            $equipo = $registrado?->nombre ?? ($ip ? EquipoCliente::nombreConocido($ip) : '');
+            // Dentro de la red, la IP que ve el servidor ya es la local.
+            $ipLocal = $ip && EquipoCliente::esDeRedLocal($ip) ? $ip : $registrado?->ip_local;
 
-            Auditoria::create([
+            $fila = Auditoria::create([
                 'user_id' => $usuario?->id,
                 'usuario' => $usuario ? self::nombreCompleto($usuario) : 'Sistema',
                 'cuenta' => $usuario?->email ?? $usuario?->Numero_D,
@@ -67,13 +72,38 @@ class RegistroAuditoria
                 'registro_tipo' => $registro ? class_basename($registro) : null,
                 'registro_id' => $registro ? (string) $registro->getKey() : null,
                 'cambios' => $cambios ?: null,
-                'ip' => $peticion?->ip(),
+                'ip' => $ip,
+                'ip_local' => $ipLocal,
+                'equipo' => $equipo ?: null,
                 'navegador' => mb_substr((string) $peticion?->userAgent(), 0, 255) ?: null,
             ]);
+
+            if ($equipo === null) {
+                self::completarEquipo($fila, $ip);
+            }
         } catch (\Throwable $e) {
             // Se deja constancia en el log de la aplicación y se sigue.
             Log::warning('No se pudo registrar la auditoría: '.$e->getMessage());
         }
+    }
+
+    /**
+     * Anota el nombre del equipo una vez enviada la respuesta: preguntarlo a
+     * la red puede tardar y el usuario no tiene por qué esperarlo.
+     */
+    private static function completarEquipo(Auditoria $fila, string $ip): void
+    {
+        app()->terminating(function () use ($fila, $ip) {
+            try {
+                $equipo = EquipoCliente::buscarNombre($ip);
+
+                if ($equipo !== '') {
+                    $fila->update(['equipo' => $equipo]);
+                }
+            } catch (\Throwable $e) {
+                Log::warning('No se pudo identificar el equipo '.$ip.': '.$e->getMessage());
+            }
+        });
     }
 
     /**
