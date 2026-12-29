@@ -7,7 +7,9 @@ use App\Models\Cups;
 use App\Models\Especialidad;
 use App\Models\EstRadicado;
 use App\Models\EstRadisecundario;
+use App\Models\FirmaConsentimiento;
 use App\Models\Motivo;
+use App\Models\QuirofanoQx;
 use App\Models\RadicarCaso;
 use App\Models\Serasignado;
 use App\Models\SubEspecialidad;
@@ -28,6 +30,8 @@ class DescriptorAuditoria
         'SeguimientoCaso' => 'el seguimiento',
         'CupsAnezado' => 'el procedimiento CUPS',
         'CotizacionCaso' => 'la cotización',
+        'ProgramacionCaso' => 'la programación',
+        'FirmaConsentimiento' => 'la firma de consentimiento',
         'User' => 'el usuario',
         'Role' => 'el rol',
         'Permiso' => 'los permisos',
@@ -52,6 +56,8 @@ class DescriptorAuditoria
         'SeguimientoCaso' => 'Radicaciones',
         'CupsAnezado' => 'Radicaciones',
         'CotizacionCaso' => 'Radicaciones',
+        'ProgramacionCaso' => 'Radicaciones',
+        'FirmaConsentimiento' => 'Radicaciones',
         'User' => 'Usuarios',
         'Role' => 'Roles y permisos',
         'Permiso' => 'Roles y permisos',
@@ -66,6 +72,17 @@ class DescriptorAuditoria
         'codsubesp' => 'Subespecialidad',
         'convenio' => 'Convenio',
         'Ndocumento' => 'Identificación del paciente',
+        'fecha_programacion' => 'Fecha de programación',
+        'especialista_medico_id' => 'Especialista',
+        'quirofano_id' => 'Quirófano',
+        'observaciones_prg' => 'Observaciones de la programación',
+        'programacion_id' => 'Programación',
+        'tipo' => 'Tipo',
+        'documento' => 'Documento de quien firma',
+        'firmado_at' => 'Fecha de la firma',
+        'firmado_ip' => 'IP de la firma',
+        'estampada_at' => 'Firma puesta en el PDF',
+        'expira_at' => 'Vence',
         'fentregapro' => 'Entrega al Serv',
         'fecreci' => 'Fecha Recibido Serv',
         'fecAutorizacion' => 'Fecha Autorización',
@@ -120,7 +137,8 @@ class DescriptorAuditoria
         return match (class_basename($model)) {
             'RadicarCaso' => '#'.$model->codrad
                 .($model->Ndocumento ? ' (paciente '.$model->Ndocumento.')' : ''),
-            'SeguimientoCaso', 'CotizacionCaso' => 'de la radicación #'.$model->codrad,
+            'FirmaConsentimiento' => '('.(FirmaConsentimiento::TIPOS[$model->tipo] ?? $model->tipo).') de la radicación #'.$model->codrad,
+            'SeguimientoCaso', 'CotizacionCaso', 'ProgramacionCaso' => 'de la radicación #'.$model->codrad,
             'CupsAnezado' => 'de la radicación #'.$model->codRadicado,
             'User' => trim(implode(' ', array_filter([$model->name, $model->Apellido1, $model->apellido2])))
                 .($model->Numero_D ? ' ('.$model->tipo_Docu.' '.$model->Numero_D.')' : '')
@@ -171,11 +189,23 @@ class DescriptorAuditoria
      */
     public static function valor(Model $model, string $campo, mixed $valor): string
     {
+        // De una cirugía o una firma importa también la hora.
+        $conHora = in_array($campo, ['fecha_programacion', 'firmado_at', 'estampada_at', 'expira_at'], true);
+
         if ($valor instanceof \DateTimeInterface) {
-            return $valor->format('Y-m-d');
+            return $valor->format($conHora ? 'Y-m-d H:i' : 'Y-m-d');
+        }
+
+        if (is_array($valor)) {
+            return (string) json_encode($valor, JSON_UNESCAPED_UNICODE);
         }
 
         $plano = trim((string) $valor);
+
+        // El estado de una firma es un texto, no un sí o no.
+        if ($model instanceof FirmaConsentimiento && $campo === 'estado') {
+            return $plano === '' ? '—' : $plano;
+        }
 
         // Booleanos: "No" es un valor, no un vacío.
         if (in_array($campo, ['copago', 'maos', 'Estado', 'estado', 'ver', 'crear', 'editar', 'borrar'], true)) {
@@ -187,7 +217,7 @@ class DescriptorAuditoria
         }
 
         if (preg_match('/^(\d{4}-\d{2}-\d{2})[ T]/', $plano, $m)) {
-            return $m[1];
+            return $conHora ? substr($plano, 0, 16) : $m[1];
         }
 
         $nombre = match ($campo) {
@@ -200,7 +230,8 @@ class DescriptorAuditoria
             'codsubesp' => SubEspecialidad::where('cod_SubEspecialidad', $plano)->value('Nombre'),
             'convenio' => Convenio::where('nit_Convenio', $plano)->value('nombre'),
             'cusv_id' => Cups::find($plano)?->Nombre,
-            'codMed' => optional(User::find($plano), fn (User $u) => RegistroAuditoria::nombreCompleto($u)),
+            'quirofano_id' => QuirofanoQx::whereKey($plano)->value('nombre'),
+            'codMed', 'especialista_medico_id', 'user_id' => optional(User::find($plano), fn (User $u) => RegistroAuditoria::nombreCompleto($u)),
             'paquete' => basename($plano),
             'valor_copago' => '$'.number_format((float) $plano, 2, ',', '.'),
             'sede' => Sede::NOMBRES[$plano] ?? null,

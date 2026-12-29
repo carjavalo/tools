@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\Auditoria;
 use App\Models\Convenio;
 use App\Models\CotizacionCaso;
 use App\Models\Cups;
@@ -1397,6 +1398,39 @@ test('el paquete se visualiza en linea por una ruta protegida', function () {
     auth()->logout();
     $this->get("/tools/radicar-solicitud/{$caso->codrad}/paquete")
         ->assertRedirect(route('login'));
+});
+
+test('con S3 el paquete se abre en la URL del bucket y la pantalla lo sigue leyendo por el sitio', function () {
+    config(['filesystems.default' => 's3', 'filesystems.disks.s3.driver' => 's3', 'filesystems.disks.s3.url' => null]);
+    Storage::fake('s3');
+    config(['filesystems.disks.s3.driver' => 's3']);
+    $opciones = [];
+    Storage::disk('s3')->buildTemporaryUrlsUsing(function ($ruta, $vence, $opts) use (&$opciones) {
+        $opciones = $opts;
+
+        return "https://bucket-prueba.s3.amazonaws.com/{$ruta}?X-Amz-Signature=abc";
+    });
+    Storage::disk('s3')->put('paquetes/rad-1.pdf', '%PDF-1.4');
+
+    // El Super Admin no se audita.
+    App\Models\Role::firstOrCreate(['Nombre' => 'Operador'], ['Estado' => true]);
+    $user = User::factory()->create(['rol' => 'Operador']);
+    $caso = RadicarCaso::create(['Ndocumento' => '9905', 'estRad' => '1', 'paquete' => 'paquetes/rad-1.pdf']);
+    $url = "/tools/radicar-solicitud/{$caso->codrad}/paquete";
+
+    $this->actingAs($user)
+        ->get($url, ['Accept' => 'text/html,application/xhtml+xml,*/*;q=0.8'])
+        ->assertRedirect('https://bucket-prueba.s3.amazonaws.com/paquetes/rad-1.pdf?X-Amz-Signature=abc');
+    expect($opciones['ResponseContentDisposition'])->toContain('inline')
+        ->and($opciones['ResponseContentType'])->toBe('application/pdf')
+        ->and(Auditoria::where('descripcion', 'like', "Abrió el paquete%#{$caso->codrad}%")->count())->toBe(1);
+
+    // fetch() y el visor de firmas: S3 es otro dominio y el navegador lo bloquearía.
+    $this->get($url, ['Accept' => '*/*'])->assertOk()->assertHeader('Content-Type', 'application/pdf');
+
+    // El permiso se revisa antes de entregar la URL del bucket.
+    auth()->logout();
+    $this->get($url, ['Accept' => 'text/html'])->assertRedirect(route('login'));
 });
 
 test('un caso sin paquete responde 404 al pedir el PDF', function () {

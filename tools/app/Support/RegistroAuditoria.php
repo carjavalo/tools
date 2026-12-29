@@ -5,6 +5,8 @@ namespace App\Support;
 use App\Models\Auditoria;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 
@@ -23,6 +25,9 @@ class RegistroAuditoria
         'remember_token',
         'two_factor_secret',
         'two_factor_recovery_codes',
+        // Firma de consentimientos: con el token se podría firmar por otro.
+        'token',
+        'firma_imagen',
     ];
 
     /** Campos que no aportan nada a una lectura humana. */
@@ -30,7 +35,19 @@ class RegistroAuditoria
         'created_at',
         'updated_at',
         'email_verified_at',
+        'ubicaciones',
+        'paquete_anterior',
+        'paquete_resultante',
+        'firmado_agente',
     ];
+
+    /** Cuántos registros se han escrito en este proceso. */
+    private static int $registrados = 0;
+
+    public static function registrados(): int
+    {
+        return self::$registrados;
+    }
 
     /**
      * Registra un evento. Nunca lanza: un fallo al auditar no puede tumbar la
@@ -61,7 +78,7 @@ class RegistroAuditoria
             // Dentro de la red, la IP que ve el servidor ya es la local.
             $ipLocal = $ip && EquipoCliente::esDeRedLocal($ip) ? $ip : $registrado?->ip_local;
 
-            $fila = Auditoria::create([
+            $datos = [
                 'user_id' => $usuario?->id,
                 'usuario' => $usuario ? self::nombreCompleto($usuario) : 'Sistema',
                 'cuenta' => $usuario?->email ?? $usuario?->Numero_D,
@@ -76,7 +93,19 @@ class RegistroAuditoria
                 'ip_local' => $ipLocal,
                 'equipo' => $equipo ?: null,
                 'navegador' => mb_substr((string) $peticion?->userAgent(), 0, 255) ?: null,
-            ]);
+            ];
+
+            try {
+                $fila = Auditoria::create($datos);
+            } catch (QueryException $e) {
+                // Si el servidor aún no tiene las columnas del equipo, se
+                // guarda lo demás: es preferible a perder el registro.
+                $fila = Auditoria::create(Arr::except($datos, ['equipo', 'ip_local']));
+                $equipo = '';
+                Log::warning('Auditoría guardada sin los datos del equipo (falta ejecutar agregar_equipo_auditoria_servidor.sql): '.$e->getMessage());
+            }
+
+            self::$registrados++;
 
             if ($equipo === null) {
                 self::completarEquipo($fila, $ip);

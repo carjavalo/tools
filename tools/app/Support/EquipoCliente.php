@@ -6,6 +6,7 @@ use App\Models\Equipo;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Cookie;
+use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\Cookie as GalletaEquipo;
 
 /**
@@ -59,7 +60,15 @@ class EquipoCliente
 
         // Una petición puede dejar muchos registros: se consulta una vez.
         if (! $peticion->attributes->has(self::COOKIE)) {
-            $peticion->attributes->set(self::COOKIE, Equipo::porToken($token));
+            try {
+                $equipo = Equipo::porToken($token);
+            } catch (\Throwable $e) {
+                // No saber el equipo no puede impedir que quede el registro.
+                Log::warning('No se pudo consultar el equipo: '.$e->getMessage());
+                $equipo = null;
+            }
+
+            $peticion->attributes->set(self::COOKIE, $equipo);
         }
 
         return $peticion->attributes->get(self::COOKIE);

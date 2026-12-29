@@ -313,14 +313,19 @@ class Almacenamiento
      *
      * Preferir siempre las rutas del controlador (verPaquete y similares)
      * cuando el archivo deba quedar sujeto a los permisos de la vista.
+     *
+     * $opciones viaja en la firma (ResponseContentType y similares) y solo
+     * aplica a las URL firmadas.
+     *
+     * @param  array<string, string>  $opciones
      */
-    public static function url(string $ruta, int $minutos = 15): ?string
+    public static function url(string $ruta, int $minutos = 15, array $opciones = []): ?string
     {
         $disco = self::disco();
 
         try {
             if (self::esNube() && ! config('filesystems.disks.'.self::nombreDisco().'.url')) {
-                return $disco->temporaryUrl($ruta, now()->addMinutes($minutos));
+                return $disco->temporaryUrl($ruta, now()->addMinutes($minutos), $opciones);
             }
 
             return $disco->url($ruta);

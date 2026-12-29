@@ -5,6 +5,7 @@ use App\Http\Middleware\CheckPermisoVista;
 use App\Http\Middleware\EnsureUserHasRole;
 use App\Http\Middleware\HandleAppearance;
 use App\Http\Middleware\HandleInertiaRequests;
+use App\Http\Middleware\RegistrarActividad;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -26,6 +27,8 @@ return Application::configure(basePath: dirname(__DIR__))
             AddLinkHeadersForPreloadedAssets::class,
             // Opciones de la cuenta negadas al rol en el Gestor Menú de Usuario.
             CheckMenuUsuario::class,
+            // Vistas, consultas y descargas de cada usuario (Seguimiento).
+            RegistrarActividad::class,
         ]);
 
         $middleware->alias([

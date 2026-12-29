@@ -241,6 +241,36 @@ test('el pdf de una cotizacion solo se abre desde la sede de su radicacion', fun
         ->assertOk();
 });
 
+test('con S3 el pdf de una cotizacion se abre en la URL del bucket solo desde su sede', function () {
+    config(['filesystems.default' => 's3', 'filesystems.disks.s3.url' => null]);
+    Storage::fake('s3');
+    config(['filesystems.disks.s3.driver' => 's3']);
+    Storage::disk('s3')->buildTemporaryUrlsUsing(
+        fn ($ruta) => "https://bucket-prueba.s3.amazonaws.com/{$ruta}?X-Amz-Signature=abc"
+    );
+    Storage::disk('s3')->put('cotizaciones/cartago.pdf', '%PDF-1.4');
+
+    $admin = User::factory()->create();
+    $cotizacion = CotizacionCaso::create([
+        'codrad' => casoEnSede(Sede::CARTAGO)->codrad,
+        'tercero' => 'Proveedor',
+        'fecha_cotizacion' => '2026-09-01',
+        'valor' => 1000,
+        'adjunto' => 'cotizaciones/cartago.pdf',
+    ]);
+    $url = "/tools/radicar-solicitud/cotizacion/{$cotizacion->id}/adjunto";
+
+    $this->actingAs($admin)->withSession(['sede' => Sede::CALI])
+        ->get($url, ['Accept' => 'text/html'])
+        ->assertNotFound();
+
+    $this->actingAs($admin)->withSession(['sede' => Sede::CARTAGO])
+        ->get($url, ['Accept' => 'text/html'])
+        ->assertRedirect('https://bucket-prueba.s3.amazonaws.com/cotizaciones/cartago.pdf?X-Amz-Signature=abc');
+
+    $this->get($url, ['Accept' => '*/*'])->assertOk();
+});
+
 test('cambiar la cedula de un paciente repunta sus radicaciones de las dos sedes', function () {
     // El paciente es de ambas sedes: editarlo desde Cali no puede dejar
     // huérfanas sus radicaciones de Cartago.

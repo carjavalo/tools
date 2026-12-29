@@ -12,8 +12,10 @@ use App\Models\Eps;
 use App\Models\Especialidad;
 use App\Models\EstRadicado;
 use App\Models\EstRadisecundario;
+use App\Models\FirmaConsentimiento;
 use App\Models\Motivo;
 use App\Models\Permiso;
+use App\Models\ProgramacionCaso;
 use App\Models\QuirofanoQx;
 use App\Models\RadicarCaso;
 use App\Models\Regimen;
@@ -52,6 +54,8 @@ class AuditoriaObserver
             SeguimientoCaso::class,
             CupsAnezado::class,
             CotizacionCaso::class,
+            ProgramacionCaso::class,
+            FirmaConsentimiento::class,
             User::class,
             Role::class,
             Permiso::class,

@@ -107,6 +107,8 @@ function colorEvento(clave: string): string {
         return 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300';
     if (clave === 'eliminacion')
         return 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300';
+    if (clave === 'exportacion' || clave === 'proceso')
+        return 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300';
     return 'bg-muted text-muted-foreground';
 }
 

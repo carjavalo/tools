@@ -5,6 +5,7 @@ use App\Models\EstRadicado;
 use App\Models\Equipo;
 use App\Models\Especialidad;
 use App\Models\Permiso;
+use App\Models\ProgramacionCaso;
 use App\Models\RadicarCaso;
 use App\Models\Role;
 use App\Models\User;
@@ -12,6 +13,7 @@ use App\Support\EquipoCliente;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 function usuarioAuditable(string $rol = 'Operador'): User
 {
@@ -307,4 +309,79 @@ test('una cookie de equipo desconocida no impide guardar el seguimiento', functi
 
     $registro = Auditoria::where('evento', 'sesion_fin')->firstOrFail();
     expect($registro->equipo)->toBeNull()->and($registro->ip_local)->toBeNull();
+});
+
+test('entrar a una vista queda registrado una sola vez aunque se filtre o pagine', function () {
+    $user = usuarioAuditable();
+
+    $this->actingAs($user)->get('/dashboard')->assertOk();
+    $this->get('/tools/herramientas-seguimiento')->assertOk();
+    $this->get('/tools/herramientas-seguimiento?search=x&page=2')->assertOk();
+
+    expect(Auditoria::where('evento', 'navegacion')->orderBy('id')->pluck('descripcion')->all())
+        ->toBe(['Ingresó a Panel principal', 'Ingresó a Herramientas - Seguimiento']);
+    expect(Auditoria::where('evento', 'navegacion')->first()->user_id)->toBe($user->id);
+});
+
+test('las consultas y exportaciones quedan registradas con sus filtros', function () {
+    $user = usuarioAuditable();
+    $paciente = User::factory()->create(['rol' => 'Paciente', 'Numero_D' => '99887766']);
+
+    $this->actingAs($user)->getJson('/tools/radicar-solicitud/buscar-paciente?documento='.$paciente->Numero_D)->assertOk();
+    // Una búsqueda sin resultado (se está escribiendo) no se anota.
+    $this->getJson('/tools/radicar-solicitud/buscar-paciente?documento=998')->assertOk();
+
+    expect(Auditoria::where('evento', 'consulta')->pluck('descripcion')->all())
+        ->toBe(['Buscó un paciente (documento: 99887766)']);
+});
+
+test('ni el Super Admin ni los visitantes dejan registros de navegacion', function () {
+    $this->get('/')->assertOk();
+    $this->actingAs(User::factory()->create())->get('/dashboard')->assertOk();
+
+    expect(Auditoria::whereIn('evento', ['navegacion', 'consulta'])->count())->toBe(0);
+});
+
+test('un proceso que no guarda datos auditados tambien queda registrado', function () {
+    $user = usuarioAuditable();
+    $rol = Role::firstOrCreate(['Nombre' => 'Rol Estados'], ['Estado' => true]);
+
+    $this->actingAs($user)->delete('/tools/asignacion-estados/'.$rol->id)->assertRedirect();
+
+    expect(Auditoria::where('evento', 'proceso')->value('descripcion'))
+        ->toBe('Quitó los estados asignados a un rol');
+});
+
+test('programar una cirugia queda registrado con fecha y hora', function () {
+    Auth::login(usuarioAuditable());
+    $caso = RadicarCaso::create(['Ndocumento' => '1112226']);
+
+    $prog = ProgramacionCaso::create(['codrad' => $caso->codrad, 'codestsecundario' => '', 'fecha_programacion' => '2026-12-30 08:30']);
+    $prog->update(['fecha_programacion' => '2026-12-31 14:00']);
+
+    expect(Auditoria::where('registro_tipo', 'ProgramacionCaso')->where('evento', 'creacion')->exists())->toBeTrue();
+    expect(Auditoria::where('registro_tipo', 'ProgramacionCaso')->where('evento', 'modificacion')->value('descripcion'))
+        ->toContain('Fecha de programación de 2026-12-30 08:30 a 2026-12-31 14:00');
+});
+
+test('sin ejecutar el SQL del equipo el seguimiento se sigue guardando', function () {
+    $user = usuarioAuditable();
+    Schema::table('auditoria', fn ($t) => $t->dropColumn('equipo'));
+    Schema::table('auditoria', fn ($t) => $t->dropColumn('ip_local'));
+    Schema::drop('equipos');
+
+    $this->actingAs($user)
+        ->withCookie(EquipoCliente::COOKIE, str_repeat('ab', 32))
+        ->post('/logout');
+
+    expect(Auditoria::where('evento', 'sesion_fin')->where('user_id', $user->id)->count())->toBe(1);
+});
+
+test('una consulta negada por permisos no se anota como hecha', function () {
+    $user = usuarioAuditable();
+
+    // Viene apagada: hay que asignarla al rol.
+    $this->actingAs($user)->get('/tools/radicar-solicitud/desactivadas')->assertStatus(302);
+
+    expect(Auditoria::where('evento', 'consulta')->count())->toBe(0);
 });

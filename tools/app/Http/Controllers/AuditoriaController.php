@@ -25,6 +25,8 @@ class AuditoriaController extends Controller
         'Usuarios',
         'Roles y permisos',
         'Catálogos',
+        'Navegación',
+        'Herramientas',
     ];
 
     /** Eventos que pueden filtrarse, con su nombre para la interfaz. */
@@ -35,6 +37,10 @@ class AuditoriaController extends Controller
         'creacion' => 'Creación',
         'modificacion' => 'Modificación',
         'eliminacion' => 'Eliminación',
+        'navegacion' => 'Ingreso a vista',
+        'consulta' => 'Consulta',
+        'exportacion' => 'Exportación',
+        'proceso' => 'Proceso',
     ];
 
     /**

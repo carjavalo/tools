@@ -3747,10 +3747,17 @@ class RadicarCasoController extends Controller
     /**
      * Muestra el PDF del paquete dentro del navegador.
      *
-     * Se sirve por esta ruta y no por la URL pública de storage para que el
-     * archivo quede sujeto a los mismos permisos que la vista: solo lo ve
-     * quien puede entrar a Radicar Solicitud. Va con Content-Disposition
-     * inline para que el navegador lo muestre en lugar de descargarlo.
+     * El enlace siempre pasa por esta ruta, para que el archivo quede sujeto a
+     * los mismos permisos que la vista y la consulta quede en el seguimiento.
+     * Con el bucket en S3, quien lo abre en una pestaña sigue de aquí a la URL
+     * del propio S3, firmada y de vigencia corta porque el bucket es privado.
+     * Va con Content-Disposition inline para que el navegador lo muestre en
+     * lugar de descargarlo.
+     *
+     * Las lecturas que hace la pantalla con fetch (anexar al paquete, ubicar
+     * la firma) se siguen transmitiendo desde aquí: el navegador las
+     * bloquearía en S3 por ser otro dominio. Se distinguen por el Accept y no
+     * por Sec-Fetch-Dest, que los navegadores no envían en sitios sin HTTPS.
      *
      * No lleva más restricción a propósito: desde la grilla de INFORMES el PDF
      * adjunto a la radicación lo abre cualquier rol, esté el caso en el estado
@@ -3761,9 +3768,31 @@ class RadicarCasoController extends Controller
         abort_unless($caso->paquete, 404);
         abort_unless(Almacenamiento::existe($caso->paquete), 404);
 
+        return $this->abrirPdf($request, $caso->paquete);
+    }
+
+    /**
+     * Entrega un PDF guardado: a quien lo abre en una pestaña lo manda a la URL
+     * firmada de S3, y a las lecturas con fetch se lo transmite (ver
+     * verPaquete). Quien llama ya revisó los permisos.
+     */
+    private function abrirPdf(Request $request, string $ruta)
+    {
+        if (Almacenamiento::esNube() && str_contains((string) $request->header('Accept'), 'text/html')) {
+            $url = Almacenamiento::url($ruta, opciones: [
+                'ResponseContentType' => 'application/pdf',
+                'ResponseContentDisposition' => 'inline; filename="'.basename($ruta).'"',
+                'ResponseCacheControl' => 'no-store, max-age=0',
+            ]);
+
+            if ($url) {
+                return redirect()->away($url)->header('Cache-Control', 'no-store, max-age=0');
+            }
+        }
+
         return Almacenamiento::respuesta(
-            $caso->paquete,
-            basename($caso->paquete),
+            $ruta,
+            basename($ruta),
             'application/pdf',
             'inline',
         );
@@ -3844,10 +3873,9 @@ class RadicarCasoController extends Controller
     /**
      * Muestra el PDF adjunto a una cotización dentro del navegador.
      *
-     * Existe por la misma razón que verPaquete: el adjunto se entrega por una
-     * ruta con permisos y no por la URL directa del disco, para que solo lo
-     * abra quien tiene habilitada la pestaña de cotizaciones. Con el bucket en
-     * S3 esa URL directa además no funcionaría, porque el bucket es privado.
+     * Funciona como verPaquete: el enlace pasa por esta ruta para que solo lo
+     * abra quien tiene habilitada la pestaña de cotizaciones, y de aquí sigue a
+     * la URL firmada de S3.
      */
     public function verAdjuntoCotizacion(Request $request, CotizacionCaso $cotizacion)
     {
@@ -3855,12 +3883,7 @@ class RadicarCasoController extends Controller
         abort_unless($cotizacion->adjunto, 404);
         abort_unless(Almacenamiento::existe($cotizacion->adjunto), 404);
 
-        return Almacenamiento::respuesta(
-            $cotizacion->adjunto,
-            basename($cotizacion->adjunto),
-            'application/pdf',
-            'inline',
-        );
+        return $this->abrirPdf($request, $cotizacion->adjunto);
     }
 
     /**
