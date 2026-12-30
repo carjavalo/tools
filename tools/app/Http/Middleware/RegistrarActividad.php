@@ -39,7 +39,6 @@ class RegistrarActividad
         'tools.radicar-solicitud.seguimiento-radicados' => ['exportacion', 'Radicaciones', 'Generó el Seguimiento Radicados'],
         'tools.radicar-solicitud.grilla-exportar' => ['exportacion', 'Radicaciones', 'Exportó la grilla de radicaciones'],
         'tools.gestion-usuarios.exportar' => ['exportacion', 'Usuarios', 'Exportó el listado de usuarios'],
-        'equipo.instalador' => ['exportacion', 'Herramientas', 'Descargó el instalador para identificar su equipo'],
         'tools.radicar-solicitud.paquete' => ['consulta', 'Radicaciones', 'Abrió el paquete (PDF) de la radicación #{caso}'],
         'tools.radicar-solicitud.cotizacion-adjunto' => ['consulta', 'Radicaciones', 'Abrió el adjunto de la cotización #{cotizacion}'],
         'api.transfer.download' => ['proceso', 'Herramientas', 'Descargó un archivo de Evarisdrop'],

@@ -5,7 +5,6 @@ namespace App\Http\Middleware;
 use App\Models\Permiso;
 use App\Models\Role;
 use App\Models\User;
-use App\Support\EquipoCliente;
 use App\Support\MenuUsuario;
 use App\Support\Sede;
 use Illuminate\Foundation\Inspiring;
@@ -63,8 +62,6 @@ class HandleInertiaRequests extends Middleware
                 'createdEspecialidad' => $request->session()->get('createdEspecialidad'),
                 'casoRadicado' => $request->session()->get('casoRadicado'),
             ],
-            // Muestra el aviso para identificar el equipo (Seguimiento).
-            'identificarEquipo' => fn () => EquipoCliente::faltaIdentificar($request),
             'sidebarOpen' => ! $request->hasCookie('sidebar_state') || $request->cookie('sidebar_state') === 'true',
         ];
     }

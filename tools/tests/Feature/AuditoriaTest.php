@@ -1,9 +1,9 @@
 <?php
 
 use App\Models\Auditoria;
+use App\Models\EstRadicado;
 use App\Models\Equipo;
 use App\Models\Especialidad;
-use App\Models\EstRadicado;
 use App\Models\Permiso;
 use App\Models\ProgramacionCaso;
 use App\Models\RadicarCaso;
@@ -299,48 +299,6 @@ test('el registro de equipos rechaza datos invalidos y tokens desconocidos', fun
         ->assertJsonValidationErrors(['token', 'nombre', 'ip']);
     $this->get('/equipo/'.$token)->assertNotFound();
     expect(Equipo::count())->toBe(0);
-});
-
-test('se pide identificar el equipo solo a quien hace falta', function () {
-    $windows = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0';
-    $pedir = function (User $user, string $ip, string $agente, array $cookies = []) {
-        return $this->actingAs($user)
-            ->withCookies($cookies)
-            ->withServerVariables(['REMOTE_ADDR' => $ip])
-            ->get('/dashboard', ['User-Agent' => $agente])
-            ->assertOk()
-            ->viewData('page')['props']['identificarEquipo'];
-    };
-    $operador = usuarioAuditable();
-
-    expect($pedir($operador, '186.1.2.3', $windows))->toBeTrue()
-        ->and($pedir($operador, '192.168.2.101', $windows))->toBeFalse()
-        ->and($pedir($operador, '186.1.2.3', 'Mozilla/5.0 (Linux; Android 15)'))->toBeFalse()
-        ->and($pedir(User::factory()->create(), '186.1.2.3', $windows))->toBeFalse();
-
-    $token = str_repeat('ab', 32);
-    $this->postJson('/api/equipo', ['token' => $token, 'nombre' => 'ecom04465', 'ip' => '192.168.2.101'])->assertOk();
-    expect($pedir($operador, '186.1.2.3', $windows, [EquipoCliente::COOKIE => $token]))->toBeFalse();
-});
-
-test('el instalador se descarga en un solo archivo con la direccion del sitio', function () {
-    $this->get('/equipo/instalador')->assertRedirect(route('login'));
-
-    $res = $this->actingAs(usuarioAuditable())->get('http://tools.huv.gov.co/equipo/instalador')->assertOk();
-    $guion = file_get_contents(resource_path('equipo/identificar_equipo.ps1'));
-
-    expect($res->headers->get('Content-Disposition'))->toContain('Identificar-equipo.bat')
-        ->and($res->getContent())->toContain('-Servidor "http://tools.huv.gov.co"')
-        ->and($res->getContent())->not->toContain('{{SERVIDOR}}')
-        ->and(preg_match('/(?<!\r)\n/', $res->getContent()))->toBe(0)
-        ->and(str_replace("\r", '', $res->getContent()))->toEndWith(str_replace("\r", '', $guion))
-        ->and(Auditoria::where('descripcion', 'like', 'Descargó el instalador%')->count())->toBe(1);
-
-    // La carpeta que se reparte a mano lleva el mismo programa.
-    $copia = base_path('../equipo_seguimiento/identificar_equipo.ps1');
-    if (is_file($copia)) {
-        expect(str_replace("\r", '', file_get_contents($copia)))->toBe(str_replace("\r", '', $guion));
-    }
 });
 
 test('una cookie de equipo desconocida no impide guardar el seguimiento', function () {

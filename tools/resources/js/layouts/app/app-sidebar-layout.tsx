@@ -2,7 +2,6 @@ import { AppContent } from '@/components/app-content';
 import { AppShell } from '@/components/app-shell';
 import { AppSidebar } from '@/components/app-sidebar';
 import { AppSidebarHeader } from '@/components/app-sidebar-header';
-import { AvisoIdentificarEquipo } from '@/components/aviso-identificar-equipo';
 import { type BreadcrumbItem } from '@/types';
 import { type PropsWithChildren } from 'react';
 
@@ -35,7 +34,6 @@ export default function AppSidebarLayout({
                 {/* Contenido por encima del fondo */}
                 <div className="relative z-10 flex min-h-svh flex-1 flex-col">
                     <AppSidebarHeader breadcrumbs={breadcrumbs} />
-                    <AvisoIdentificarEquipo />
                     {children}
                 </div>
             </AppContent>

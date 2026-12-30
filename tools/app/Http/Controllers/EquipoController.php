@@ -9,7 +9,6 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Cookie;
-use Illuminate\Support\Facades\File;
 
 /**
  * Identificación de los equipos para Herramientas - Seguimiento.
@@ -38,30 +37,6 @@ class EquipoController extends Controller
         );
 
         return response()->json(['ok' => true]);
-    }
-
-    /**
-     * Instalador en un solo archivo, con la dirección del sitio ya puesta: el
-     * aviso de la aplicación lo ofrece a quien entra desde un equipo sin
-     * identificar.
-     */
-    public function instalador(Request $request): Response
-    {
-        $contenido = str_replace(
-            '{{SERVIDOR}}',
-            $request->getSchemeAndHttpHost(),
-            File::get(resource_path('equipo/instalador.bat')),
-        ).File::get(resource_path('equipo/identificar_equipo.ps1'));
-
-        // cmd.exe necesita saltos de línea de Windows; en el servidor (Linux)
-        // los archivos quedan con los de Unix.
-        $contenido = (string) preg_replace('/\r?\n/', "\r\n", $contenido);
-
-        return response($contenido, 200, [
-            'Content-Type' => 'application/octet-stream',
-            'Content-Disposition' => 'attachment; filename="Identificar-equipo.bat"',
-            'Cache-Control' => 'no-store',
-        ]);
     }
 
     public function vincular(string $token): Response
