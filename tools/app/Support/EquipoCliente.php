@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\Equipo;
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Cookie;
@@ -47,6 +48,24 @@ class EquipoCliente
         if (is_string($token) && $token !== '') {
             Cookie::queue(self::cookie($token));
         }
+    }
+
+    /**
+     * ¿Hay que pedirle a este usuario que identifique su equipo? Solo a quien
+     * entra por internet: en la red local el nombre lo averigua el servidor. El
+     * Super Admin no se audita, los pacientes usan equipos propios y el
+     * instalador es de Windows.
+     */
+    public static function faltaIdentificar(?Request $peticion): bool
+    {
+        $usuario = $peticion?->user();
+
+        return $usuario !== null
+            && $usuario->rol !== User::SUPER_ADMIN
+            && strcasecmp((string) $usuario->rol, 'paciente') !== 0
+            && str_contains((string) $peticion->userAgent(), 'Windows NT')
+            && ! self::esDeRedLocal((string) $peticion->ip())
+            && self::registrado($peticion) === null;
     }
 
     /** Equipo asociado al navegador que hace la petición, si se identificó. */

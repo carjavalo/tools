@@ -13,6 +13,11 @@ Route::get('equipo/{token}', [App\Http\Controllers\EquipoController::class, 'vin
     ->middleware('throttle:300,1')
     ->name('equipo.vincular');
 
+// Instalador que ofrece el aviso "Este equipo no está identificado".
+Route::get('equipo/instalador', [App\Http\Controllers\EquipoController::class, 'instalador'])
+    ->middleware('auth')
+    ->name('equipo.instalador');
+
 // Tools Routes
 Route::prefix('tools')->name('tools.')->group(function () {
     Route::get('qr-generator', function () {

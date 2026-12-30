@@ -48,6 +48,8 @@ export interface SharedData {
         createdEspecialidad?: { id: number; Nombre: string } | null;
         casoRadicado?: number | string | null;
     };
+    // Falta asociar este navegador a su equipo (Seguimiento).
+    identificarEquipo?: boolean;
     sidebarOpen: boolean;
     [key: string]: unknown;
 }
